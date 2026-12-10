@@ -90,4 +90,36 @@ final class DryRunTests: XCTestCase {
         XCTAssertTrue(report.action.hasPrefix("Blocked:"), report.action)
         XCTAssertEqual(report.itemsAtRisk, 0)
     }
+
+    func test_plan_deleteDatabasesCountsOnlyDatabaseFilesAndBytes() throws {
+        let dir = sandbox.appendingPathComponent("db-dryrun")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(repeating: 0x61, count: 120).write(to: dir.appendingPathComponent("events.db"))
+        try Data(repeating: 0x62, count: 80).write(to: dir.appendingPathComponent("store.sqlite"))
+        try Data(repeating: 0x63, count: 500).write(to: dir.appendingPathComponent("ignore.txt"))
+
+        let report = plan([CleaningJob(target: makeTarget(path: dir.path), strategy: .deleteDatabases)])[0]
+
+        XCTAssertEqual(report.itemsAtRisk, 2)
+        XCTAssertEqual(report.bytesAtRisk, 200)
+    }
+
+    func test_plan_parallelExecutionPreservesJobOrder() throws {
+        var jobs: [CleaningJob] = []
+        for idx in 0..<8 {
+            let dir = sandbox.appendingPathComponent("target-\(idx)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(repeating: 0x41, count: (idx + 1) * 10).write(to: dir.appendingPathComponent("data.bin"))
+            jobs.append(CleaningJob(target: makeTarget(path: dir.path), strategy: .wipeContents))
+        }
+
+        let reports = plan(jobs)
+
+        XCTAssertEqual(reports.count, jobs.count)
+        for (idx, report) in reports.enumerated() {
+            XCTAssertEqual(report.target.id, jobs[idx].target.id)
+            XCTAssertEqual(report.itemsAtRisk, 1)
+            XCTAssertEqual(report.bytesAtRisk, Int64((idx + 1) * 10))
+        }
+    }
 }

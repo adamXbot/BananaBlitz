@@ -31,6 +31,9 @@ enum DryRun {
     /// Action text for re-applying a lock that is already in place.
     static let alreadyLockedAction = "Already locked — the lock is re-applied, nothing is deleted"
 
+    private static let databaseKeys: [URLResourceKey] = [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
+    private static let databaseKeySet: Set<URLResourceKey> = Set(databaseKeys)
+
     /// `libraryRoot`, `guardService` and `scanner` are injectable so the plan
     /// can be exercised against a temporary directory in tests.
     static func plan(
@@ -39,100 +42,132 @@ enum DryRun {
         guardService: FileSystemGuard = .shared,
         scanner: TargetScanner = .shared
     ) -> [DryRunReport] {
-        let fm = FileManager.default
+        guard !jobs.isEmpty else { return [] }
+
+        if jobs.count == 1 {
+            return [planSingle(jobs[0], libraryRoot: libraryRoot, guardService: guardService, scanner: scanner, fm: FileManager())]
+        }
+
+        var reports = Array<DryRunReport?>(repeating: nil, count: jobs.count)
+        reports.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: jobs.count) { index in
+                autoreleasepool {
+                    let fm = FileManager()
+                    buffer[index] = planSingle(
+                        jobs[index],
+                        libraryRoot: libraryRoot,
+                        guardService: guardService,
+                        scanner: scanner,
+                        fm: fm
+                    )
+                }
+            }
+        }
+        return reports.compactMap { $0 }
+    }
+
+    private static func planSingle(
+        _ job: CleaningJob,
+        libraryRoot: String,
+        guardService: FileSystemGuard,
+        scanner: TargetScanner,
+        fm: FileManager
+    ) -> DryRunReport {
+        let target = job.target
+        let path = target.resolvedPath
         let dbExtensions = CleaningStrategy.databaseExtensions
 
-        return jobs.map { job in
-            let target = job.target
-            let path = target.resolvedPath
+        do {
+            try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
+        } catch {
+            return DryRunReport(
+                target: target,
+                strategy: job.strategy,
+                bytesAtRisk: 0,
+                itemsAtRisk: 0,
+                action: "Blocked: \(error.localizedDescription)"
+            )
+        }
 
-            do {
-                try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
-            } catch {
-                return DryRunReport(
-                    target: target,
-                    strategy: job.strategy,
-                    bytesAtRisk: 0,
-                    itemsAtRisk: 0,
-                    action: "Blocked: \(error.localizedDescription)"
-                )
-            }
+        // Mirror the cleaner: a locked target is left alone by every
+        // non-locking strategy, and re-locking deletes nothing. Say so,
+        // instead of describing a directory that no longer exists.
+        if guardService.isLocked(target) {
+            return DryRunReport(
+                target: target,
+                strategy: job.strategy,
+                bytesAtRisk: 0,
+                itemsAtRisk: 0,
+                action: job.strategy == .replaceWithFile ? alreadyLockedAction : lockedSkipAction
+            )
+        }
 
-            // Mirror the cleaner: a locked target is left alone by every
-            // non-locking strategy, and re-locking deletes nothing. Say so,
-            // instead of describing a directory that no longer exists.
-            if guardService.isLocked(target) {
-                return DryRunReport(
-                    target: target,
-                    strategy: job.strategy,
-                    bytesAtRisk: 0,
-                    itemsAtRisk: 0,
-                    action: job.strategy == .replaceWithFile ? alreadyLockedAction : lockedSkipAction
-                )
-            }
+        switch job.strategy {
+        case .replaceWithFile:
+            let stats = scanner.stats(for: target, fileManager: fm)
+            return DryRunReport(
+                target: target,
+                strategy: job.strategy,
+                bytesAtRisk: stats.size,
+                itemsAtRisk: stats.itemCount,
+                action: "Replace with locked empty file"
+            )
 
-            switch job.strategy {
-            case .replaceWithFile:
-                let size = scanner.targetSize(target)
-                return DryRunReport(
-                    target: target,
-                    strategy: job.strategy,
-                    bytesAtRisk: size,
-                    itemsAtRisk: scanner.fileCount(target),
-                    action: "Replace with locked empty file"
-                )
+        case .wipeContents:
+            let stats = scanner.stats(for: target, fileManager: fm)
+            return DryRunReport(
+                target: target,
+                strategy: job.strategy,
+                bytesAtRisk: stats.size,
+                itemsAtRisk: stats.itemCount,
+                action: target.isSpecificFile ? "Delete file" : "Empty directory contents"
+            )
 
-            case .wipeContents:
-                let size = scanner.targetSize(target)
-                let count = target.isSpecificFile
-                    ? (fm.fileExists(atPath: path) ? 1 : 0)
-                    : scanner.fileCount(target)
-                return DryRunReport(
-                    target: target,
-                    strategy: job.strategy,
-                    bytesAtRisk: size,
-                    itemsAtRisk: count,
-                    action: target.isSpecificFile ? "Delete file" : "Empty directory contents"
-                )
-
-            case .deleteDatabases:
-                var bytes: Int64 = 0
-                var count = 0
-                if target.isSpecificFile {
-                    let ext = (path as NSString).pathExtension.lowercased()
-                    if dbExtensions.contains(ext), fm.fileExists(atPath: path) {
-                        if let attrs = try? fm.attributesOfItem(atPath: path),
-                           let size = attrs[.size] as? Int64 {
-                            bytes = size
-                        }
-                        count = 1
+        case .deleteDatabases:
+            var bytes: Int64 = 0
+            var count = 0
+            if target.isSpecificFile {
+                let ext = (path as NSString).pathExtension.lowercased()
+                if dbExtensions.contains(ext), fm.fileExists(atPath: path) {
+                    if let attrs = try? fm.attributesOfItem(atPath: path),
+                       let size = attrs[.size] as? Int64 {
+                        bytes = size
                     }
-                } else if let enumerator = fm.enumerator(
-                    at: URL(fileURLWithPath: path, isDirectory: true),
-                    includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey],
-                    options: [.skipsPackageDescendants]
-                ) {
-                    for case let fileURL as URL in enumerator {
-                        let values = try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
-                        guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
-
+                    count = 1
+                }
+            } else if let enumerator = fm.enumerator(
+                at: URL(fileURLWithPath: path, isDirectory: true),
+                includingPropertiesForKeys: databaseKeys,
+                options: [.skipsPackageDescendants]
+            ) {
+                let keySet = databaseKeySet
+                while true {
+                    let hasMore = autoreleasepool { () -> Bool in
+                        guard let fileURL = enumerator.nextObject() as? URL else {
+                            return false
+                        }
+                        let values = try? fileURL.resourceValues(forKeys: keySet)
+                        guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
+                            return true
+                        }
                         let ext = fileURL.pathExtension.lowercased()
-                        guard dbExtensions.contains(ext) else { continue }
-                        if let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
-                           let size = attrs[.size] as? Int64 {
-                            bytes += size
+                        guard dbExtensions.contains(ext) else { return true }
+                        if let size = values?.fileSize {
+                            bytes += Int64(size)
                         }
                         count += 1
+                        return true
                     }
+                    if !hasMore { break }
                 }
-                return DryRunReport(
-                    target: target,
-                    strategy: job.strategy,
-                    bytesAtRisk: bytes,
-                    itemsAtRisk: count,
-                    action: "Delete database files only"
-                )
             }
+            return DryRunReport(
+                target: target,
+                strategy: job.strategy,
+                bytesAtRisk: bytes,
+                itemsAtRisk: count,
+                action: "Delete database files only"
+            )
         }
     }
 }
