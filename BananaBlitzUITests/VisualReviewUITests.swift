@@ -136,12 +136,19 @@ final class VisualReviewUITests: BananaBlitzUITestCase {
         closeWindow(about)
 
         // Destructive lock preview, failure banner in the popover, and locked
-        // target state (run last so the Targets pop-up never precedes a tab switch).
+        // target state. Use a fresh launch with the lock strategy seeded: on
+        // the macOS 15 runner, a Settings pane re-entered after sheets in the
+        // same session stops responding to clicks.
+        closeWindow(settings)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: uiTimeout))
+
         try sandbox.populate(.adPrivacy)
         try sandbox.replaceWithSymlink(.amsEngagement)
-        selectSettingsTab("Targets")
-        waitFor(element(AccessibilityID.Targets.row(Fixture.adPrivacy.id))).click()
-        choose("Lock with Immutable File", inPopUp: AccessibilityID.Targets.strategy(Fixture.adPrivacy.id))
+        try sandbox.seedStrategies([Fixture.adPrivacy.id: "replaceWithFile"])
+        var lockOptions = LaunchOptions()
+        lockOptions.appearance = appearance
+        try launchApp(lockOptions)
 
         openMenuBarPopover()
         element(AccessibilityID.MenuBar.blitzNow).click()
@@ -155,13 +162,11 @@ final class VisualReviewUITests: BananaBlitzUITestCase {
         waitFor(element(AccessibilityID.Dashboard.failureBanner), timeout: 30)
         saveScreenshot("\(appearance)-menubar-failure", of: popoverWindow)
 
-        openSettings()
+        let freshSettings = openSettings()
         selectSettingsTab("Targets")
-        if !element(AccessibilityID.Targets.strategy(Fixture.adPrivacy.id)).exists {
-            waitFor(element(AccessibilityID.Targets.row(Fixture.adPrivacy.id))).click()
-        }
+        waitFor(element(AccessibilityID.Targets.row(Fixture.adPrivacy.id))).click()
         waitFor(element(AccessibilityID.Targets.unlock(Fixture.adPrivacy.id)))
-        saveScreenshot("\(appearance)-settings-target-locked", of: settings)
+        saveScreenshot("\(appearance)-settings-target-locked", of: freshSettings)
     }
 
     private func control(titled text: String, in container: XCUIElement) -> XCUIElement {
