@@ -2,9 +2,8 @@ import SwiftUI
 
 /// Step 2: Guide the user to grant Full Disk Access.
 struct PermissionStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @State private var hasAccess = false
-    @State private var checkTimer: Timer?
     @State private var pollAttempts = 0
     @State private var showTroubleshooting = false
 
@@ -117,8 +116,7 @@ struct PermissionStepView: View {
             Spacer()
         }
         .padding(24)
-        .onAppear { startPolling() }
-        .onDisappear { stopPolling() }
+        .task { await pollFullDiskAccess() }
     }
 
     // MARK: - Components
@@ -139,21 +137,24 @@ struct PermissionStepView: View {
 
     // MARK: - Polling
 
-    private func startPolling() {
-        hasAccess = PermissionChecker.shared.hasFullDiskAccess()
-        appState.fullDiskAccessGranted = hasAccess
-        guard !hasAccess else { return }
+    /// Poll off-main with timer tolerance so TCC/filesystem probes never block
+    /// the UI thread and cancellation happens automatically on disappear.
+    private func pollFullDiskAccess() async {
+        while !Task.isCancelled {
+            let access = await Task.detached(priority: .utility) {
+                PermissionChecker.shared.hasFullDiskAccess()
+            }.value
 
-        checkTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-            let access = PermissionChecker.shared.hasFullDiskAccess()
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    hasAccess = access
+            await MainActor.run {
+                if hasAccess != access {
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        hasAccess = access
+                    }
                 }
-                appState.fullDiskAccessGranted = access
-                if access {
-                    stopPolling()
-                } else {
+                if appState.fullDiskAccessGranted != access {
+                    appState.fullDiskAccessGranted = access
+                }
+                if !access {
                     pollAttempts += 1
                     // ~16s of polling with no access → offer troubleshooting.
                     if pollAttempts >= 8 && !showTroubleshooting {
@@ -163,11 +164,9 @@ struct PermissionStepView: View {
                     }
                 }
             }
-        }
-    }
 
-    private func stopPolling() {
-        checkTimer?.invalidate()
-        checkTimer = nil
+            if access { return }
+            try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
+        }
     }
 }

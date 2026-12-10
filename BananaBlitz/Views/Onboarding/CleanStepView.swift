@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Step 5: Execute the initial clean with a satisfying animation.
 struct CleanStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let scanResults: [String: Int64]
 
@@ -228,11 +228,14 @@ struct CleanStepView: View {
         isCleaning = true
 
         // Snapshot the workload on the main thread so the background task
-        // never reads `@Published` state.
+        // never reads observable UI state off-main.
         let jobs = appState.snapshotCleaningJobs()
 
         DispatchQueue.global(qos: .userInitiated).async {
             var allResults: [CleaningResult] = []
+            var postCleanStates: [String: TargetPostCleanState] = [:]
+            allResults.reserveCapacity(jobs.count)
+            postCleanStates.reserveCapacity(jobs.count)
 
             for (index, job) in jobs.enumerated() {
                 DispatchQueue.main.async {
@@ -243,11 +246,11 @@ struct CleanStepView: View {
                     }
                 }
 
-                let result = PrivacyCleaner.shared.clean(target: job.target, strategy: job.strategy)
-                allResults.append(result)
-
-                // Small delay for visual feedback
-                Thread.sleep(forTimeInterval: 0.15)
+                let detailed = PrivacyCleaner.shared.cleanDetailed(target: job.target, strategy: job.strategy)
+                allResults.append(detailed.result)
+                if let state = detailed.postCleanState {
+                    postCleanStates[job.target.id] = state
+                }
             }
 
             DispatchQueue.main.async {
@@ -259,18 +262,14 @@ struct CleanStepView: View {
                     isCleaning = false
                     isComplete = true
 
-                    // Record results
-                    for result in allResults {
-                        appState.addResult(result)
-                    }
+                    // Record results in a single batch publish + write.
+                    appState.addResults(allResults)
                 }
                 // Release the shared clean mutex acquired in startCleaning().
                 appState.endCleaning()
-                // Sizes shown elsewhere were captured by the scan step.
-                DispatchQueue.global(qos: .utility).async {
-                    let summary = TargetScanner.shared.summariseAll()
-                    DispatchQueue.main.async { appState.applyScanSummary(summary) }
-                }
+                // Patch cached sizes/locks/presence from the clean measurements
+                // instead of re-scanning all 26 targets from scratch.
+                appState.applyTargetStates(postCleanStates)
             }
         }
     }

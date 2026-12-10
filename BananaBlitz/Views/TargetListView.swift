@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings ▸ Targets: every privacy target by cleaning level, with toggles,
 /// strategy pickers and the only in-app Unlock.
 struct TargetListView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
 
     @State private var searchText = ""
     @State private var filterLevel: CleaningLevel?
@@ -113,7 +113,7 @@ struct TargetListView: View {
         // Filter by selected level
         if let filter = filterLevel, filter != level { return [] }
 
-        let targets = PrivacyTarget.allTargets.filter { $0.level == level }
+        let targets = PrivacyTarget.targetsInLevel(level)
 
         if searchText.isEmpty { return targets }
 
@@ -129,14 +129,7 @@ struct TargetListView: View {
     }
 
     private func toggleAll(level: CleaningLevel, targets: [PrivacyTarget]) {
-        let enable = !allEnabled(targets)
-        for target in targets {
-            if enable && !appState.isTargetEnabled(target) {
-                appState.toggleTarget(target)
-            } else if !enable && appState.isTargetEnabled(target) {
-                appState.toggleTarget(target)
-            }
-        }
+        appState.setTargets(targets, enabled: !allEnabled(targets))
     }
 
     /// Refresh the cached size, lock state and presence for a single target.
@@ -160,13 +153,11 @@ struct TargetListView: View {
     }
 
     private func refreshCaches(for target: PrivacyTarget) async {
-        let size = TargetScanner.shared.targetSize(target)
-        let locked = TargetScanner.shared.isLocked(target)
-        let present = TargetScanner.shared.targetExists(target)
+        let stats = TargetScanner.shared.stats(for: target)
         await MainActor.run {
-            appState.scanResults[target.id] = size
-            appState.lockStates[target.id] = locked
-            appState.targetPresence[target.id] = present
+            appState.scanResults[target.id] = stats.size
+            appState.lockStates[target.id] = stats.isLocked
+            appState.targetPresence[target.id] = stats.exists
         }
     }
 }

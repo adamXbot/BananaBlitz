@@ -7,7 +7,7 @@ struct ConfirmBlitzWindow: View {
     /// `nil` only if macOS restores the window without its value.
     let presentation: DryRunPresentation?
 
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(SchedulerService.self) private var scheduler
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Step 4: Choose the default cleaning level.
 struct LevelPickerStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     let scanResults: [String: Int64]
 
     @State private var selectedLevel: CleaningLevel = .strong

@@ -4,8 +4,8 @@ import AppKit
 /// The menu bar popover: the shared header, the app's status, Blitz Now,
 /// the dashboard, a per-level summary, then the shared footer.
 struct MenuBarView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
     @Environment(\.openWindow) private var openWindow
     @State private var isPreparingCleanPreview = false
 
@@ -22,17 +22,24 @@ struct MenuBarView: View {
             if !appState.hasCompletedOnboarding {
                 onboardingPrompt
             } else {
-                statusSection
+                // One shared 60-second clock refreshes relative timestamps
+                // ("Cleaned 5 min ago", countdown, recent activity rows)
+                // without spawning per-second timers across 30 history rows.
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    VStack(spacing: 0) {
+                        statusContent(now: context.date)
 
-                // Blitz Now button
-                actionSection
+                        // Blitz Now button
+                        actionSection
 
-                Divider().opacity(0.3)
+                        Divider().opacity(0.3)
 
-                // Dashboard: stats, failures and recent activity
-                DashboardView()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                        // Dashboard: stats, failures and recent activity
+                        DashboardView(referenceDate: context.date)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    }
+                }
 
                 Divider().opacity(0.3)
 
@@ -53,22 +60,13 @@ struct MenuBarView: View {
 
     // MARK: - Status
 
-    /// Re-evaluated once a minute while the popover is open and every time it
-    /// opens, so "Cleaned 5 min ago" and the countdown never go stale: the
-    /// popover's view tree survives between opens and nothing else publishes.
-    private var statusSection: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { _ in
-            statusContent
-        }
-    }
-
-    private var statusContent: some View {
+    private func statusContent(now: Date) -> some View {
         HStack(alignment: .top) {
-            StatusDot(color: statusColor)
+            StatusDot(color: statusColor(now: now))
                 .padding(.top, 4)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(appState.statusSummary)
+                Text(appState.statusSummary(relativeTo: now))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(AccessibilityID.MenuBar.status)
@@ -150,7 +148,7 @@ struct MenuBarView: View {
     }
 
     private func targetLevelRow(_ level: CleaningLevel) -> some View {
-        let targets = PrivacyTarget.allTargets.filter { $0.level == level }
+        let targets = PrivacyTarget.targetsInLevel(level)
         let enabledCount = targets.filter { appState.isTargetEnabled($0) }.count
         let totalSize = targets.reduce(Int64(0)) { $0 + (appState.scanResults[$1.id] ?? 0) }
 
@@ -197,12 +195,12 @@ struct MenuBarView: View {
 
     // MARK: - Helpers
 
-    private var statusColor: Color {
+    private func statusColor(now: Date) -> Color {
         if appState.isCurrentlyCleaning { return .blue }
         if appState.isPaused { return .orange }
         guard let last = appState.lastCleanDate else { return .gray }
 
-        let elapsed = Date().timeIntervalSince(last)
+        let elapsed = now.timeIntervalSince(last)
         let interval = appState.scheduleInterval.rawValue
 
         if interval == 0 { return .green }

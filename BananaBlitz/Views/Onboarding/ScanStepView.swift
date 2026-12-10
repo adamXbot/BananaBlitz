@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Step 3: Scan all targets and show categorised results.
 struct ScanStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @Binding var scanResults: [String: Int64]
     @Binding var isScanning: Bool
 
@@ -66,7 +66,7 @@ struct ScanStepView: View {
     // MARK: - Level Card
 
     private func levelCard(_ level: CleaningLevel) -> some View {
-        let targets = PrivacyTarget.allTargets.filter { $0.level == level }
+        let targets = PrivacyTarget.targetsInLevel(level)
         let levelSize = targets.reduce(Int64(0)) { $0 + (scanResults[$1.id] ?? 0) }
         let foundCount = targets.filter { (scanResults[$0.id] ?? 0) > 0 }.count
         let isRevealed = revealedLevels.contains(level)

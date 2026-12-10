@@ -3,10 +3,12 @@ import SwiftUI
 /// Settings ▸ Schedule: how often to clean, the default level and the
 /// strategy applied across targets.
 struct SchedulePane: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
 
     var body: some View {
+        @Bindable var appState = appState
+
         Section("Cleaning schedule") {
             Picker("Interval", selection: Binding(
                 get: { appState.scheduleInterval },

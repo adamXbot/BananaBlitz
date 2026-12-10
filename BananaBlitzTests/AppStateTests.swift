@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import BananaBlitz
 
@@ -236,5 +237,138 @@ final class AppStateTests: XCTestCase {
         let state = makeState()
         state.applyScanSummary(ScanSummary(sizes: ["a": 1], lockStates: ["a": false], presence: ["a": false]))
         XCTAssertEqual(state.targetPresence["a"], false)
+    }
+
+    func test_addResults_batchesNewestFirstAndCapsAt200() {
+        let state = makeState()
+        let baseDate = Date(timeIntervalSince1970: 1_000)
+        let batch = (0..<250).map { idx in
+            CleaningResult(
+                targetID: "t-\(idx)",
+                strategy: .wipeContents,
+                timestamp: baseDate.addingTimeInterval(Double(idx)),
+                bytesReclaimed: 10,
+                success: idx % 2 == 0
+            )
+        }
+
+        state.addResults(batch)
+
+        XCTAssertEqual(state.cleaningHistory.count, 200)
+        XCTAssertEqual(state.cleaningHistory.first?.targetID, "t-249", "newest item must be at index 0")
+        XCTAssertEqual(state.cleaningHistory.last?.targetID, "t-50")
+        XCTAssertEqual(state.totalBytesReclaimed, 125 * 10, "only successful results count")
+        XCTAssertEqual(state.lastCleanDate, baseDate.addingTimeInterval(248))
+    }
+
+    func test_setTargets_updatesBatchMembership() {
+        let state = makeState()
+        let batch = PrivacyTarget.targetsInLevel(.basic)
+
+        state.setTargets(batch, enabled: true)
+        XCTAssertEqual(state.enabledTargetIDs, Set(batch.map(\.id)))
+
+        state.setTargets(batch, enabled: false)
+        XCTAssertTrue(state.enabledTargetIDs.isEmpty)
+    }
+
+    func test_applyTargetStates_patchesOnlySpecifiedTargets() {
+        let state = makeState()
+        state.applyScanSummary(ScanSummary(
+            sizes: ["a": 500, "b": 900],
+            lockStates: ["a": false, "b": false],
+            presence: ["a": true, "b": true]
+        ))
+
+        state.applyTargetStates([
+            "a": TargetPostCleanState(size: 0, isLocked: true, exists: true)
+        ])
+
+        XCTAssertEqual(state.scanResults["a"], 0)
+        XCTAssertEqual(state.lockStates["a"], true)
+        XCTAssertEqual(state.targetPresence["a"], true)
+        XCTAssertEqual(state.scanResults["b"], 900, "untouched targets must remain intact")
+    }
+
+    func test_asyncPersistence_coalescesAndFlushesLatestSnapshot() {
+        let writer = AppState(persistenceURL: tempURL, persistAsynchronously: true)
+        writer.setDefaultTargets(for: .basic)
+        writer.addResults([
+            CleaningResult(targetID: "ad-privacy", strategy: .wipeContents, bytesReclaimed: 1024, success: true),
+            CleaningResult(targetID: "ams-engagement", strategy: .wipeContents, bytesReclaimed: 2048, success: true),
+        ])
+        writer.flushPersistence()
+
+        let reader = makeState()
+        XCTAssertEqual(reader.totalBytesReclaimed, 3072)
+        XCTAssertEqual(reader.cleaningHistory.count, 2)
+        XCTAssertEqual(reader.cleaningHistory.first?.targetID, "ams-engagement")
+    }
+
+    func test_observablePreferences_persistAcrossInstancesAndTrackPerProperty() {
+        let suiteName = "AppStateTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let writer = AppState(persistenceURL: tempURL, defaults: defaults)
+        writer.hasCompletedOnboarding = true
+        writer.scheduleInterval = .twoHours
+        writer.showMenuBarStatus = false
+        writer.enableKeyboardShortcut = true
+        writer.allowAggressiveScheduledClean = true
+        writer.notificationStyle = .detailed
+
+        let reader = AppState(persistenceURL: tempURL, defaults: defaults)
+        XCTAssertTrue(reader.hasCompletedOnboarding)
+        XCTAssertEqual(reader.scheduleInterval, .twoHours)
+        XCTAssertFalse(reader.showMenuBarStatus)
+        XCTAssertTrue(reader.enableKeyboardShortcut)
+        XCTAssertTrue(reader.allowAggressiveScheduledClean)
+        XCTAssertEqual(reader.notificationStyle, .detailed)
+
+        // Verify per-property Observation tracking: mutating an unrelated
+        // property does NOT fire the change handler for `isPaused`.
+        let observedPausedChange = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = reader.isPaused
+        } onChange: {
+            observedPausedChange.withLock { $0 = true }
+        }
+        reader.fullDiskAccessGranted = true
+        XCTAssertFalse(observedPausedChange.withLock { $0 }, "unrelated property write must not invalidate isPaused observers")
+
+        reader.isPaused = true
+        XCTAssertTrue(observedPausedChange.withLock { $0 }, "mutating isPaused must notify its observer")
+    }
+
+    func test_observablePreferences_coerceStringTypedDefaultsLikeUserDefaults() {
+        let suiteName = "AppStateTests-coerce-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Simulates launch args (`-isPaused YES`) or `defaults write ... 1`.
+        defaults.set("YES", forKey: StorageKey.isPaused)
+        defaults.set("0", forKey: StorageKey.showMenuBarStatus)
+        defaults.set("1", forKey: StorageKey.enableKeyboardShortcut)
+        defaults.set("3600", forKey: StorageKey.scheduleIntervalRaw)
+
+        let state = AppState(persistenceURL: tempURL, defaults: defaults)
+        XCTAssertTrue(state.isPaused)
+        XCTAssertFalse(state.showMenuBarStatus)
+        XCTAssertTrue(state.enableKeyboardShortcut)
+        XCTAssertEqual(state.scheduleInterval, .oneHour)
+    }
+
+    func test_observablePreferences_malformedValuesFallBackToDefaults() {
+        let suiteName = "AppStateTests-malformed-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("not-a-number", forKey: StorageKey.scheduleIntervalRaw)
+        defaults.set("maybe", forKey: StorageKey.showMenuBarStatus)
+
+        let state = AppState(persistenceURL: tempURL, defaults: defaults)
+        XCTAssertEqual(state.scheduleInterval, .fourHours, "malformed interval must not silently become .manual (0)")
+        XCTAssertTrue(state.showMenuBarStatus, "malformed bool must fall back to its default")
     }
 }

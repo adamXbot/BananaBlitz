@@ -1,5 +1,6 @@
+import AppKit
+import Observation
 import SwiftUI
-import Combine
 
 // MARK: - Supporting Enums
 
@@ -83,63 +84,126 @@ struct ManualCleanOutcome: Equatable {
 // MARK: - App State
 
 /// Central observable state for the entire application.
-/// Persists user preferences via @AppStorage and complex data via JSON file.
-class AppState: ObservableObject {
+/// Uses Swift's `@Observable` (macOS 14+) for per-property view tracking.
+/// Simple preferences load once from `UserDefaults` at init and sync on write
+/// (external `defaults write` changes apply on next launch); complex data
+/// persists via JSON.
+@Observable
+final class AppState {
 
-    // MARK: Simple Preferences (AppStorage)
+    // MARK: Simple Preferences (UserDefaults-backed)
 
-    @AppStorage(StorageKey.hasCompletedOnboarding, store: LaunchConfiguration.defaults) var hasCompletedOnboarding: Bool = false
-    @AppStorage(StorageKey.selectedLevelRaw, store: LaunchConfiguration.defaults)       var selectedLevelRaw: String = CleaningLevel.strong.rawValue
-    @AppStorage(StorageKey.scheduleIntervalRaw, store: LaunchConfiguration.defaults)    var scheduleIntervalRaw: Double = ScheduleInterval.fourHours.rawValue
-    @AppStorage(StorageKey.notificationStyleRaw, store: LaunchConfiguration.defaults)   var notificationStyleRaw: String = NotificationStyle.summary.rawValue
-    @AppStorage(StorageKey.isPaused, store: LaunchConfiguration.defaults)               var isPaused: Bool = false
-    @AppStorage(StorageKey.showMenuBarStatus, store: LaunchConfiguration.defaults)      var showMenuBarStatus: Bool = true
-    @AppStorage(StorageKey.enableKeyboardShortcut, store: LaunchConfiguration.defaults) var enableKeyboardShortcut: Bool = false
-    @AppStorage(StorageKey.globalStrategyRaw, store: LaunchConfiguration.defaults)      var globalStrategyRaw: String = CleaningStrategy.wipeContents.rawValue
+    var hasCompletedOnboarding: Bool {
+        didSet {
+            if hasCompletedOnboarding != oldValue {
+                defaults.set(hasCompletedOnboarding, forKey: StorageKey.hasCompletedOnboarding)
+            }
+        }
+    }
+
+    var selectedLevelRaw: String {
+        didSet {
+            if selectedLevelRaw != oldValue {
+                defaults.set(selectedLevelRaw, forKey: StorageKey.selectedLevelRaw)
+            }
+        }
+    }
+
+    var scheduleIntervalRaw: Double {
+        didSet {
+            if scheduleIntervalRaw != oldValue {
+                defaults.set(scheduleIntervalRaw, forKey: StorageKey.scheduleIntervalRaw)
+            }
+        }
+    }
+
+    var notificationStyleRaw: String {
+        didSet {
+            if notificationStyleRaw != oldValue {
+                defaults.set(notificationStyleRaw, forKey: StorageKey.notificationStyleRaw)
+            }
+        }
+    }
+
+    var isPaused: Bool {
+        didSet {
+            if isPaused != oldValue {
+                defaults.set(isPaused, forKey: StorageKey.isPaused)
+            }
+        }
+    }
+
+    var showMenuBarStatus: Bool {
+        didSet {
+            if showMenuBarStatus != oldValue {
+                defaults.set(showMenuBarStatus, forKey: StorageKey.showMenuBarStatus)
+            }
+        }
+    }
+
+    var enableKeyboardShortcut: Bool {
+        didSet {
+            if enableKeyboardShortcut != oldValue {
+                defaults.set(enableKeyboardShortcut, forKey: StorageKey.enableKeyboardShortcut)
+            }
+        }
+    }
+
+    var globalStrategyRaw: String {
+        didSet {
+            if globalStrategyRaw != oldValue {
+                defaults.set(globalStrategyRaw, forKey: StorageKey.globalStrategyRaw)
+            }
+        }
+    }
 
     /// Opt-in: allow unattended scheduled/catch-up cleans to run the destructive
     /// "Lock with Immutable File" strategy. Off by default — scheduled cleans
     /// have no confirmation gate, so by default any aggressive strategy is
     /// downgraded to a non-destructive wipe for unattended runs. See
     /// `SchedulerService.sanitiseForUnattendedRun`.
-    @AppStorage(StorageKey.allowAggressiveScheduledClean, store: LaunchConfiguration.defaults) var allowAggressiveScheduledClean: Bool = false
+    var allowAggressiveScheduledClean: Bool {
+        didSet {
+            if allowAggressiveScheduledClean != oldValue {
+                defaults.set(allowAggressiveScheduledClean, forKey: StorageKey.allowAggressiveScheduledClean)
+            }
+        }
+    }
 
-    // MARK: Published State
+    // MARK: Tracked State
 
-    @Published var enabledTargetIDs: Set<String> = []
-    @Published var targetStrategies: [String: CleaningStrategy] = [:]
-    @Published var cleaningHistory: [CleaningResult] = []
-    @Published var lastCleanDate: Date?
-    @Published var isCurrentlyCleaning: Bool = false
-    @Published var totalBytesReclaimed: Int64 = 0
+    var enabledTargetIDs: Set<String> = []
+    var targetStrategies: [String: CleaningStrategy] = [:]
+    var cleaningHistory: [CleaningResult] = []
+    var lastCleanDate: Date?
+    var isCurrentlyCleaning: Bool = false
+    var totalBytesReclaimed: Int64 = 0
 
     /// Cached scan results — `targetID → bytes on disk`. Refreshed by the
     /// scheduler bootstrap and onboarding. Read freely from view bodies.
-    @Published var scanResults: [String: Int64] = [:]
+    var scanResults: [String: Int64] = [:]
 
     /// Cached lock states — `targetID → isLocked`. Refreshed alongside
     /// `scanResults` so view bodies don't have to hit the filesystem.
-    @Published var lockStates: [String: Bool] = [:]
+    var lockStates: [String: Bool] = [:]
 
     /// Cached presence — `targetID → path exists on this Mac`. Refreshed with
     /// `scanResults` so the Targets tab can say "not present" instead of
     /// showing an empty row.
-    @Published var targetPresence: [String: Bool] = [:]
+    var targetPresence: [String: Bool] = [:]
 
     /// Result of the most recent "Blitz Now", shown inline in the popover.
     /// Lives here rather than in the popover's own state because the popover
     /// closes while the confirmation window is up.
-    @Published var lastManualCleanOutcome: ManualCleanOutcome?
+    var lastManualCleanOutcome: ManualCleanOutcome?
 
     /// Cached Full Disk Access status. Refreshed via a `.task` poller in views
     /// that need it; never call `PermissionChecker.hasFullDiskAccess()` from
     /// inside a view body.
-    @Published var fullDiskAccessGranted: Bool = false
+    var fullDiskAccessGranted: Bool = false
 
     // MARK: Computed Accessors
 
-    /// `@AppStorage` already publishes on write — no manual `objectWillChange`
-    /// dance is required here.
     var selectedLevel: CleaningLevel {
         get { CleaningLevel(rawValue: selectedLevelRaw) ?? .strong }
         set { selectedLevelRaw = newValue.rawValue }
@@ -159,8 +223,12 @@ class AppState: ObservableObject {
         get { CleaningStrategy(rawValue: globalStrategyRaw) ?? .wipeContents }
         set {
             globalStrategyRaw = newValue.rawValue
+            var updated = targetStrategies
             for target in PrivacyTarget.allTargets where target.supportedStrategies.contains(newValue) {
-                targetStrategies[target.id] = newValue
+                updated[target.id] = newValue
+            }
+            if updated != targetStrategies {
+                targetStrategies = updated
             }
             savePersistedData()
         }
@@ -176,14 +244,30 @@ class AppState: ObservableObject {
         scanResults.values.reduce(0, +)
     }
 
-    /// Status label for the menu bar.
-    var statusSummary: String {
-        guard let last = lastCleanDate else { return "Never cleaned" }
-        // The relative formatter says "in 0 secs" for the first moments.
-        if Date().timeIntervalSince(last) < 60 { return "Cleaned just now" }
+    /// Shared abbreviated relative formatter so view bodies don't allocate a
+    /// fresh ICU formatter on every render. Main-actor/main-thread use only.
+    static let abbreviatedRelativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
-        return "Cleaned \(formatter.localizedString(for: last, relativeTo: Date()))"
+        return formatter
+    }()
+
+    /// Format a timestamp relative to `now` at minute granularity (no 1 Hz ticking).
+    static func relativeTimeString(for date: Date, relativeTo now: Date = Date(), justNow: String = "Just now") -> String {
+        if now.timeIntervalSince(date) < 60 { return justNow }
+        return abbreviatedRelativeFormatter.localizedString(for: date, relativeTo: now)
+    }
+
+    /// Status label for the menu bar.
+    var statusSummary: String {
+        statusSummary(relativeTo: Date())
+    }
+
+    func statusSummary(relativeTo now: Date) -> String {
+        guard let last = lastCleanDate else { return "Never cleaned" }
+        // The relative formatter says "in 0 secs" for the first moments.
+        if now.timeIntervalSince(last) < 60 { return "Cleaned just now" }
+        return "Cleaned \(Self.abbreviatedRelativeFormatter.localizedString(for: last, relativeTo: now))"
     }
 
     // MARK: Init
@@ -192,9 +276,52 @@ class AppState: ObservableObject {
     /// unique temporary file and runs don't share state. Production callers
     /// pass nothing — `AppState.defaultPersistenceURL` resolves to
     /// `~/Library/Application Support/BananaBlitz/state.json`.
-    init(persistenceURL: URL? = AppState.defaultPersistenceURL) {
+    ///
+    /// `persistAsynchronously` defaults to `true` in production (moving JSON
+    /// encoding and atomic disk writes off the main thread) and `false` under
+    /// XCTest so synchronous round-trip assertions see writes immediately.
+    init(
+        persistenceURL: URL? = AppState.defaultPersistenceURL,
+        defaults: UserDefaults = LaunchConfiguration.defaults,
+        persistAsynchronously: Bool = (ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
+    ) {
+        self.defaults = defaults
         self.persistenceURL = persistenceURL
+        self.persistAsynchronously = persistAsynchronously
+
+        self.hasCompletedOnboarding = Self.readBool(forKey: StorageKey.hasCompletedOnboarding, default: false, from: defaults)
+        self.selectedLevelRaw = defaults.string(forKey: StorageKey.selectedLevelRaw) ?? CleaningLevel.strong.rawValue
+        self.scheduleIntervalRaw = Self.readDouble(
+            forKey: StorageKey.scheduleIntervalRaw,
+            default: ScheduleInterval.fourHours.rawValue,
+            from: defaults
+        )
+        self.notificationStyleRaw = defaults.string(forKey: StorageKey.notificationStyleRaw) ?? NotificationStyle.summary.rawValue
+        self.isPaused = Self.readBool(forKey: StorageKey.isPaused, default: false, from: defaults)
+        self.showMenuBarStatus = Self.readBool(forKey: StorageKey.showMenuBarStatus, default: true, from: defaults)
+        self.enableKeyboardShortcut = Self.readBool(forKey: StorageKey.enableKeyboardShortcut, default: false, from: defaults)
+        self.globalStrategyRaw = defaults.string(forKey: StorageKey.globalStrategyRaw) ?? CleaningStrategy.wipeContents.rawValue
+        self.allowAggressiveScheduledClean = Self.readBool(forKey: StorageKey.allowAggressiveScheduledClean, default: false, from: defaults)
+
+        persistenceQueue.setSpecific(key: persistenceQueueKey, value: true)
         loadPersistedData()
+
+        if persistAsynchronously {
+            terminationObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.flushPersistence()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = terminationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        flushPersistence()
     }
 
     // MARK: Actions
@@ -204,8 +331,12 @@ class AppState: ObservableObject {
         let targets = PrivacyTarget.targets(for: level)
         enabledTargetIDs = Set(targets.map(\.id))
 
-        for target in PrivacyTarget.allTargets where targetStrategies[target.id] == nil {
-            targetStrategies[target.id] = target.defaultStrategy
+        var updatedStrategies = targetStrategies
+        for target in PrivacyTarget.allTargets where updatedStrategies[target.id] == nil {
+            updatedStrategies[target.id] = target.defaultStrategy
+        }
+        if updatedStrategies != targetStrategies {
+            targetStrategies = updatedStrategies
         }
         savePersistedData()
     }
@@ -223,6 +354,21 @@ class AppState: ObservableObject {
         savePersistedData()
     }
 
+    /// Enable or disable a batch of targets in one publish and one persisted write.
+    func setTargets(_ targets: [PrivacyTarget], enabled: Bool) {
+        var updated = enabledTargetIDs
+        for target in targets {
+            if enabled {
+                updated.insert(target.id)
+            } else {
+                updated.remove(target.id)
+            }
+        }
+        guard updated != enabledTargetIDs else { return }
+        enabledTargetIDs = updated
+        savePersistedData()
+    }
+
     func strategyFor(_ target: PrivacyTarget) -> CleaningStrategy {
         targetStrategies[target.id] ?? target.defaultStrategy
     }
@@ -233,14 +379,39 @@ class AppState: ObservableObject {
     }
 
     func addResult(_ result: CleaningResult) {
-        cleaningHistory.insert(result, at: 0)
-        if cleaningHistory.count > 200 {
-            cleaningHistory = Array(cleaningHistory.prefix(200))
+        addResults([result])
+    }
+
+    /// Record a batch of cleaning results with a single history update and a
+    /// single persistence write, preserving newest-first order (matching
+    /// calling `addResult` in sequence).
+    func addResults(_ results: [CleaningResult]) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !results.isEmpty else { return }
+
+        let historyLimit = 200
+        var updatedHistory: [CleaningResult] = []
+        updatedHistory.reserveCapacity(min(historyLimit, results.count + cleaningHistory.count))
+        updatedHistory.append(contentsOf: results.reversed().prefix(historyLimit))
+        let remaining = historyLimit - updatedHistory.count
+        if remaining > 0 {
+            updatedHistory.append(contentsOf: cleaningHistory.prefix(remaining))
         }
-        if result.success {
-            totalBytesReclaimed += result.bytesReclaimed
-            lastCleanDate = result.timestamp
+        cleaningHistory = updatedHistory
+
+        var reclaimedDelta: Int64 = 0
+        var latestSuccessTimestamp: Date?
+        for result in results where result.success {
+            reclaimedDelta += result.bytesReclaimed
+            latestSuccessTimestamp = result.timestamp
         }
+        if reclaimedDelta > 0 {
+            totalBytesReclaimed += reclaimedDelta
+        }
+        if let latestSuccessTimestamp {
+            lastCleanDate = latestSuccessTimestamp
+        }
+
         savePersistedData()
     }
 
@@ -248,8 +419,9 @@ class AppState: ObservableObject {
     /// the onboarding first-run clean must call this before starting work so
     /// two cleans can never operate on the same `~/Library` paths
     /// concurrently. Returns `false` if a clean is already in flight.
-    /// **Main-thread only** (mutates `@Published` state).
+    /// **Main-thread only** (mutates observable UI state).
     func beginCleaningIfIdle() -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard !isCurrentlyCleaning else { return false }
         isCurrentlyCleaning = true
         return true
@@ -258,39 +430,66 @@ class AppState: ObservableObject {
     /// Release the clean mutex acquired by `beginCleaningIfIdle()`.
     /// **Main-thread only.**
     func endCleaning() {
+        dispatchPrecondition(condition: .onQueue(.main))
         isCurrentlyCleaning = false
     }
 
     /// Build a snapshot of the current cleaning workload. **Must be called on
     /// the main thread** before dispatching to a background queue, so the
-    /// background work never touches `@Published` state.
+    /// background work never reads mutable observable state off-main.
     func snapshotCleaningJobs() -> [CleaningJob] {
-        enabledTargets.map { target in
+        dispatchPrecondition(condition: .onQueue(.main))
+        return enabledTargets.map { target in
             CleaningJob(target: target, strategy: strategyFor(target))
         }
     }
 
-    /// Persist a fresh scan summary in one publish.
+    /// Persist a fresh scan summary.
     func applyScanSummary(_ summary: ScanSummary) {
+        dispatchPrecondition(condition: .onQueue(.main))
         scanResults = summary.sizes
         lockStates = summary.lockStates
         targetPresence = summary.presence
     }
 
+    /// Incrementally patch cached sizes, lock states, and presence for targets
+    /// that were just cleaned, avoiding a full 26-target disk re-scan.
+    func applyTargetStates(_ updates: [String: TargetPostCleanState]) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !updates.isEmpty else { return }
+        var updatedSizes = scanResults
+        var updatedLocks = lockStates
+        var updatedPresence = targetPresence
+        for (targetID, state) in updates {
+            updatedSizes[targetID] = state.size
+            updatedLocks[targetID] = state.isLocked
+            updatedPresence[targetID] = state.exists
+        }
+        scanResults = updatedSizes
+        lockStates = updatedLocks
+        targetPresence = updatedPresence
+    }
+
     /// Refresh the cached size + lock state for one target (invoked by the
     /// per-row "verify" button without re-scanning everything).
     func refreshTarget(_ target: PrivacyTarget) {
-        let size = TargetScanner.shared.targetSize(target)
-        let locked = TargetScanner.shared.isLocked(target)
-        let present = TargetScanner.shared.targetExists(target)
-        scanResults[target.id] = size
-        lockStates[target.id] = locked
-        targetPresence[target.id] = present
+        let stats = TargetScanner.shared.stats(for: target)
+        scanResults[target.id] = stats.size
+        lockStates[target.id] = stats.isLocked
+        targetPresence[target.id] = stats.exists
     }
 
     // MARK: - Persistence (JSON file for complex data)
 
+    private let defaults: UserDefaults
     private let persistenceURL: URL?
+    private let persistAsynchronously: Bool
+    private let persistenceQueue = DispatchQueue(label: "com.bananablitz.state-persistence", qos: .utility)
+    private let persistenceQueueKey = DispatchSpecificKey<Bool>()
+    private let persistenceLock = NSLock()
+    @ObservationIgnored private var pendingPersistedData: PersistedData?
+    @ObservationIgnored private var isPersistenceScheduled = false
+    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
 
     /// Set when a prior state file existed but could not be read *or* preserved
     /// (moved/copied aside). While set, `savePersistedData` refuses to write —
@@ -298,7 +497,35 @@ class AppState: ObservableObject {
     /// copy, which is exactly the data-loss the corrupt-state handling guards
     /// against. Stays set for the lifetime of this instance; a relaunch
     /// re-attempts the load.
-    private var persistenceDisabled = false
+    @ObservationIgnored private var persistenceDisabled = false
+
+    /// Coerce `UserDefaults` values (including string-typed launch args and
+    /// `defaults write` values) while returning `fallback` for missing or
+    /// malformed entries — preventing junk strings from silently becoming `0`
+    /// (`ScheduleInterval.manual`) or `false`.
+    private static func readBool(forKey key: String, default fallback: Bool, from defaults: UserDefaults) -> Bool {
+        guard let raw = defaults.object(forKey: key) else { return fallback }
+        if let boolValue = raw as? Bool { return boolValue }
+        if let number = raw as? NSNumber { return number.boolValue }
+        if let text = raw as? String {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true", "yes", "y", "on":   return true
+            case "0", "false", "no", "n", "off":  return false
+            default:                               return fallback
+            }
+        }
+        return fallback
+    }
+
+    private static func readDouble(forKey key: String, default fallback: Double, from defaults: UserDefaults) -> Double {
+        guard let raw = defaults.object(forKey: key) else { return fallback }
+        if let number = raw as? NSNumber { return number.doubleValue }
+        if let text = raw as? String,
+           let parsed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return parsed
+        }
+        return fallback
+    }
 
     /// Default production location: `~/Library/Application Support/BananaBlitz/state.json`.
     /// Returns `nil` if Application Support can't be resolved or the directory
@@ -327,19 +554,77 @@ class AppState: ObservableObject {
     }
 
     func savePersistedData() {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard let url = persistenceURL else { return }
         guard !persistenceDisabled else {
             AppLog.state.error("Refusing to save: a prior unreadable state file could not be preserved, so \(url.lastPathComponent, privacy: .public) is left untouched.")
             return
         }
 
-        let data = PersistedData(
+        let snapshot = PersistedData(
             enabledTargetIDs: enabledTargetIDs,
             targetStrategies: targetStrategies,
             cleaningHistory: cleaningHistory,
             lastCleanDate: lastCleanDate,
             totalBytesReclaimed: totalBytesReclaimed
         )
+
+        if !persistAsynchronously {
+            Self.writePersistedData(snapshot, to: url)
+            return
+        }
+
+        let shouldSchedule: Bool
+        persistenceLock.lock()
+        pendingPersistedData = snapshot
+        if !isPersistenceScheduled {
+            isPersistenceScheduled = true
+            shouldSchedule = true
+        } else {
+            shouldSchedule = false
+        }
+        persistenceLock.unlock()
+
+        if shouldSchedule {
+            persistenceQueue.async { [weak self] in
+                self?.drainPendingPersistence(to: url)
+            }
+        }
+    }
+
+    /// Wait for any queued background persistence writes to complete.
+    /// Invoked on app termination, `deinit`, and async persistence tests.
+    /// Safe to call even if `deinit` fires on `persistenceQueue` itself.
+    func flushPersistence() {
+        guard persistAsynchronously, let url = persistenceURL else { return }
+        if DispatchQueue.getSpecific(key: persistenceQueueKey) == true {
+            drainPendingPersistence(to: url)
+        } else {
+            persistenceQueue.sync {
+                drainPendingPersistence(to: url)
+            }
+        }
+    }
+
+    private func drainPendingPersistence(to url: URL) {
+        while true {
+            persistenceLock.lock()
+            let next = pendingPersistedData
+            pendingPersistedData = nil
+            if next == nil {
+                isPersistenceScheduled = false
+                persistenceLock.unlock()
+                return
+            }
+            persistenceLock.unlock()
+
+            if let snapshot = next {
+                Self.writePersistedData(snapshot, to: url)
+            }
+        }
+    }
+
+    private static func writePersistedData(_ data: PersistedData, to url: URL) {
         do {
             let encoded = try JSONEncoder().encode(data)
             try encoded.write(to: url, options: .atomic)
@@ -423,8 +708,9 @@ class AppState: ObservableObject {
         scanResults.removeAll()
         lockStates.removeAll()
         targetPresence.removeAll()
+        lastManualCleanOutcome = nil
         // Restart the onboarding wizard from step 0.
-        LaunchConfiguration.defaults.removeObject(forKey: StorageKey.onboardingStep)
+        defaults.removeObject(forKey: StorageKey.onboardingStep)
         savePersistedData()
     }
 }

@@ -33,7 +33,13 @@ enum LaunchConfiguration {
 
     static let isUITesting: Bool = ProcessInfo.processInfo.arguments.contains(uiTestingArgument)
 
-    /// The store behind every `@AppStorage` in the app. `.standard` unless the
+    /// True when the app is launched solely as the host process for `BananaBlitzTests`
+    /// (unit tests), where background startup work must not touch the developer's
+    /// real `~/Library` or prompt for notifications.
+    static let isRunningUnitTests: Bool = !isUITesting
+        && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    /// The `UserDefaults` store backing user preferences. `.standard` unless the
     /// app was launched by the UI test suite.
     static let defaults: UserDefaults = {
         guard isUITesting, let suite = UserDefaults(suiteName: defaultsSuiteName) else {

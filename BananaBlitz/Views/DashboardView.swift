@@ -3,7 +3,11 @@ import SwiftUI
 /// The dashboard, shown in the menu bar popover: three stat tiles, a banner
 /// when the last clean had failures, and the recent activity list.
 struct DashboardView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
+
+    /// Passed from the popover's 60-second `TimelineView` so relative timestamps
+    /// refresh once a minute without per-row 1 Hz SwiftUI timers.
+    var referenceDate: Date = Date()
 
     /// Rows shown before the list scrolls.
     private let visibleHistory = 30
@@ -140,7 +144,7 @@ struct DashboardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text(result.timestamp, style: .relative)
+            Text(AppState.relativeTimeString(for: result.timestamp, relativeTo: referenceDate, justNow: "just now"))
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
         }
@@ -151,11 +155,7 @@ struct DashboardView: View {
 
     private var lastCleanString: String {
         guard let date = appState.lastCleanDate else { return "Never" }
-        // The relative formatter says "in 0 secs" for the first moments.
-        if Date().timeIntervalSince(date) < 60 { return "Just now" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return AppState.relativeTimeString(for: date, relativeTo: referenceDate, justNow: "Just now")
     }
 
     /// Banner visible when the most recent run had any failures.

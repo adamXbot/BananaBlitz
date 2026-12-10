@@ -1,6 +1,6 @@
 import Foundation
 
-/// Centralised AppStorage keys to avoid drift on rename.
+/// Centralised `UserDefaults` preference keys to avoid drift on rename.
 enum StorageKey {
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
     static let onboardingStep         = "onboardingStep"

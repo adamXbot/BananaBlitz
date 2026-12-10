@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Multi-step onboarding wizard container.
 struct OnboardingContainerView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
     @Environment(\.dismiss) private var dismiss
 
     /// Persisted across launches so quitting mid-onboarding (e.g. to grant

@@ -6,12 +6,9 @@ import AppKit
 /// from the shared surface code in `Shared/MacSurfaces`.
 @main
 struct BananaBlitzApp: App {
-    @StateObject private var appState = AppState()
-    @StateObject private var scheduler = SchedulerService()
-    @StateObject private var menuBar = SurfaceMenuBarPreference(
-        defaultIcon: MenuBarIconStyle.default.rawValue,
-        defaults: LaunchConfiguration.defaults
-    )
+    @State private var appState: AppState
+    @State private var scheduler: SchedulerService
+    @StateObject private var menuBar: SurfaceMenuBarPreference
     @StateObject private var updates: SurfaceUpdates
     @Environment(\.openWindow) private var openWindow
 
@@ -19,19 +16,32 @@ struct BananaBlitzApp: App {
     private let updater: UpdaterService
     private let app = SurfaceApp.bananaBlitz
 
-    /// The popover's `onAppear` fires every time it opens, not once per
-    /// launch, so bootstrap guards itself: re-running it would re-arm the
-    /// schedule timer and push the next clean out again on every open.
+    /// Mirrors `AppState.enableKeyboardShortcut` via `@AppStorage` so the
+    /// `MenuBarExtra` scene body is guaranteed to re-evaluate on macOS 14.0
+    /// when the setting is toggled.
+    @AppStorage(StorageKey.enableKeyboardShortcut, store: LaunchConfiguration.defaults)
+    private var enableKeyboardShortcut: Bool = false
+
+    /// Guards launch-time bootstrap so SwiftUI re-renders or popover opens
+    /// never re-arm the schedule timer and push `nextCleanDate` out again.
     @State private var hasBootstrapped = false
 
     init() {
         // No-op unless launched by the UI test suite (see LaunchConfiguration).
+        // Must run before `AppState()` or `SurfaceMenuBarPreference` read defaults.
         LaunchConfiguration.applyIfNeeded()
         // Older builds stored the menu bar icon under their own key; move it
         // before the preference object reads the shared one.
         MenuBarIconStyle.migrateLegacyPreference(in: LaunchConfiguration.defaults)
         // Dock icon only while a window is open; menu bar only otherwise.
         SurfaceActivation.shared.start()
+
+        _appState = State(initialValue: AppState())
+        _scheduler = State(initialValue: SchedulerService())
+        _menuBar = StateObject(wrappedValue: SurfaceMenuBarPreference(
+            defaultIcon: MenuBarIconStyle.default.rawValue,
+            defaults: LaunchConfiguration.defaults
+        ))
 
         let updater = UpdaterService()
         self.updater = updater
@@ -51,17 +61,21 @@ struct BananaBlitzApp: App {
     }
 
     var body: some Scene {
-        // Menu bar icon + popover
+        // Menu bar icon + popover. Reading `enableKeyboardShortcut` (@AppStorage)
+        // ensures the scene body re-evaluates on macOS 14.0 when toggled, while
+        // `appState.enableKeyboardShortcut` stays the single source of truth.
+        let _ = enableKeyboardShortcut
         MenuBarExtra {
             MenuBarView()
-                .environmentObject(appState)
-                .environmentObject(scheduler)
+                .environment(appState)
+                .environment(scheduler)
                 .onAppear(perform: bootstrap)
         } label: {
             // Extracted into its own View so it can host `@Environment(\.openWindow)`
-            // and react via `.onAppear` at app launch (the label is rendered as
-            // soon as the menu bar item appears).
-            MenuBarLabel(appState: appState, menuBar: menuBar)
+            // and run bootstrap via `.onAppear` immediately at app launch (the label
+            // renders as soon as the menu bar item appears, without waiting for the
+            // user to click the popover — essential for login launches).
+            MenuBarLabel(appState: appState, menuBar: menuBar, onLaunch: bootstrap)
         }
         .menuBarExtraStyle(.window)
         .keyboardShortcut(appState.enableKeyboardShortcut ? KeyboardShortcut("b", modifiers: [.command, .control]) : nil)
@@ -72,8 +86,8 @@ struct BananaBlitzApp: App {
 
         Settings {
             SurfaceSettings(app: app, panes: panes)
-                .environmentObject(appState)
-                .environmentObject(scheduler)
+                .environment(appState)
+                .environment(scheduler)
         }
 
         SurfaceAboutWindow(app: app, help: help)
@@ -93,8 +107,8 @@ struct BananaBlitzApp: App {
         // window switcher; `Welcome to BananaBlitz` in Help replays it.
         Window("Welcome to BananaBlitz", id: "onboarding") {
             OnboardingContainerView()
-                .environmentObject(appState)
-                .environmentObject(scheduler)
+                .environment(appState)
+                .environment(scheduler)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -105,8 +119,8 @@ struct BananaBlitzApp: App {
         // buttons could never fire their actions.
         WindowGroup("Confirm Blitz", id: "confirm-blitz", for: DryRunPresentation.self) { $presentation in
             ConfirmBlitzWindow(presentation: presentation)
-                .environmentObject(appState)
-                .environmentObject(scheduler)
+                .environment(appState)
+                .environment(scheduler)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -131,26 +145,55 @@ struct BananaBlitzApp: App {
         ]
     }
 
-    /// Run once when the menu bar item first appears: wire the scheduler
-    /// (which now also runs catch-up cleans for any missed fires), apply
-    /// default targets, and seed the scan + lock-state caches.
+    /// Run once at launch (when the menu bar label appears): wire the scheduler
+    /// (including catch-up cleans for missed fires), apply default targets if
+    /// empty, and seed the scan, lock-state, and Full Disk Access caches.
+    ///
+    /// Skipped while onboarding is incomplete (so notification prompts and
+    /// scheduled cleans wait for `OnboardingContainerView.finishOnboarding()`)
+    /// and when hosted by the unit-test runner.
     private func bootstrap() {
         guard !hasBootstrapped else { return }
+        guard Self.shouldBootstrap(
+            hasCompletedOnboarding: appState.hasCompletedOnboarding,
+            isRunningUnitTests: LaunchConfiguration.isRunningUnitTests
+        ) else { return }
         hasBootstrapped = true
 
-        scheduler.configure(with: appState)
+        Self.prepareCompletedLaunch(appState: appState, scheduler: scheduler)
 
-        if appState.hasCompletedOnboarding && appState.enabledTargetIDs.isEmpty {
-            appState.setDefaultTargets(for: appState.selectedLevel)
+        let startedCatchUpClean = appState.isCurrentlyCleaning
+        let preScanLastCleanDate = appState.lastCleanDate
+
+        // Seed scanResults + lockStates + Full Disk Access status off-main.
+        // Skip overwriting scanResults if a catch-up clean ran concurrently so
+        // pre-clean bytes never clobber post-clean state updates.
+        DispatchQueue.global(qos: .utility).async {
+            let summary = startedCatchUpClean ? nil : TargetScanner.shared.summariseAll()
+            let hasFDA = PermissionChecker.shared.hasFullDiskAccess()
+            DispatchQueue.main.async {
+                if let summary, !appState.isCurrentlyCleaning, appState.lastCleanDate == preScanLastCleanDate {
+                    appState.applyScanSummary(summary)
+                }
+                appState.fullDiskAccessGranted = hasFDA
+            }
+        }
+    }
+
+    static func shouldBootstrap(hasCompletedOnboarding: Bool, isRunningUnitTests: Bool) -> Bool {
+        hasCompletedOnboarding && !isRunningUnitTests
+    }
+
+    static func prepareCompletedLaunch(appState: AppState, scheduler: SchedulerService) {
+        // Configure before healing empty targets so an overdue install where the
+        // user deliberately disabled every target never runs an unattended clean
+        // on re-defaulted targets. Skip configure if onboarding already armed it.
+        if !scheduler.isConfigured {
+            scheduler.configure(with: appState)
         }
 
-        // Seed scanResults + lockStates for view code.
-        DispatchQueue.global(qos: .utility).async {
-            let summary = TargetScanner.shared.summariseAll()
-            DispatchQueue.main.async {
-                appState.applyScanSummary(summary)
-                appState.fullDiskAccessGranted = PermissionChecker.shared.hasFullDiskAccess()
-            }
+        if appState.enabledTargetIDs.isEmpty {
+            appState.setDefaultTargets(for: appState.selectedLevel)
         }
     }
 }
@@ -160,7 +203,7 @@ struct BananaBlitzApp: App {
 /// The app's own export verbs, in File where the standard puts them. The
 /// app menu and Help come from `SurfaceCommands`.
 private struct BananaBlitzCommands: Commands {
-    @ObservedObject var appState: AppState
+    let appState: AppState
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -184,8 +227,9 @@ private struct BananaBlitzCommands: Commands {
 /// We use that hook to auto-open onboarding when the user hasn't completed
 /// it, so users don't have to hunt for the menu bar icon on first launch.
 private struct MenuBarLabel: View {
-    @ObservedObject var appState: AppState
+    let appState: AppState
     @ObservedObject var menuBar: SurfaceMenuBarPreference
+    let onLaunch: () -> Void
     @Environment(\.openWindow) private var openWindow
 
     /// Guard against re-firing if SwiftUI rebuilds the label.
@@ -211,7 +255,10 @@ private struct MenuBarLabel: View {
         }
         .accessibilityLabel(accessibilityDescription)
         .onAppear {
-            guard !hasAutoOpened, !appState.hasCompletedOnboarding else { return }
+            onLaunch()
+            guard !hasAutoOpened,
+                  !appState.hasCompletedOnboarding,
+                  !LaunchConfiguration.isRunningUnitTests else { return }
             hasAutoOpened = true
             // Defer one runloop tick so the SwiftUI scene graph is fully
             // constructed before we ask it to open another window.

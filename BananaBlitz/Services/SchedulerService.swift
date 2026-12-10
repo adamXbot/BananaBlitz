@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UserNotifications
 import AppKit
 import SwiftUI
@@ -15,16 +16,21 @@ import SwiftUI
 ///      scheduled fire.
 ///   3. Paused-mid-fire — `performScheduledClean` re-checks `isPaused` at
 ///      fire time, in case the user paused between schedule and timer fire.
-final class SchedulerService: ObservableObject {
-    @Published var nextCleanDate: Date?
-    @Published var isActive: Bool = false
+@Observable
+final class SchedulerService {
+    var nextCleanDate: Date?
+    var isActive: Bool = false
+    /// True once `configure(with:)` has attached state and armed the scheduler,
+    /// cleared by `stop()`. Lets launch/popover bootstrap skip redundant
+    /// re-configuration after onboarding already configured the scheduler.
+    @ObservationIgnored private(set) var isConfigured: Bool = false
 
-    private var timer: Timer?
-    private weak var appState: AppState?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private weak var appState: AppState?
     private let cleaner: CleaningEngine
     private let log = AppLog.scheduler
 
-    private var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
 
     /// `cleaner` is injectable so tests can drive the real clean/complete/
     /// release path with a spy back-end. Production uses the shared cleaner.
@@ -43,6 +49,7 @@ final class SchedulerService: ObservableObject {
     /// Wire up with the app state and start scheduling.
     func configure(with state: AppState) {
         self.appState = state
+        self.isConfigured = true
         requestNotificationPermission()
         installWakeObserver()
         catchUpIfOverdue()
@@ -58,6 +65,7 @@ final class SchedulerService: ObservableObject {
 
     /// Rebuild the timer based on current app state settings.
     func updateSchedule() {
+        dispatchPrecondition(condition: .onQueue(.main))
         timer?.invalidate()
         timer = nil
 
@@ -77,20 +85,27 @@ final class SchedulerService: ObservableObject {
         isActive = true
         nextCleanDate = Date().addingTimeInterval(interval.rawValue)
 
-        let scheduled = Timer.scheduledTimer(withTimeInterval: interval.rawValue, repeats: true) { [weak self] _ in
+        let scheduled = Timer(timeInterval: interval.rawValue, repeats: true) { [weak self] _ in
             self?.performScheduledClean()
         }
+        // Allow macOS to coalesce timer wakeups (10% of interval, capped at 5 min)
+        // so this always-running menu bar utility stays energy-efficient.
+        scheduled.tolerance = min(interval.rawValue * 0.1, 300)
         // Allow the timer to fire even while the run loop is in tracking mode.
         RunLoop.main.add(scheduled, forMode: .common)
         timer = scheduled
     }
 
-    /// Stop all scheduled cleaning.
+    /// Stop all scheduled cleaning and detach state so wake events or
+    /// onboarding pickers cannot re-arm the schedule before onboarding finishes.
     func stop() {
+        dispatchPrecondition(condition: .onQueue(.main))
         timer?.invalidate()
         timer = nil
         isActive = false
         nextCleanDate = nil
+        isConfigured = false
+        appState = nil
     }
 
     // MARK: - Catch-up
@@ -165,14 +180,18 @@ final class SchedulerService: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let results = self.cleaner.cleanAll(jobs: jobs)
+            let detailed = self.cleaner.cleanAllDetailed(jobs: jobs)
+            let results = detailed.map(\.result)
+            let stateUpdates = Self.postCleanStateUpdates(from: detailed)
 
             DispatchQueue.main.async {
-                for result in results {
-                    state.addResult(result)
-                }
+                state.addResults(results)
                 self.finishCleaning(state: state)
-                self.refreshScanCache(for: state)
+                if !stateUpdates.isEmpty {
+                    state.applyTargetStates(stateUpdates)
+                } else {
+                    self.refreshScanCache(for: state)
+                }
                 self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
 
                 let failures = results.filter { !$0.success }
@@ -214,14 +233,18 @@ final class SchedulerService: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let results = self.cleaner.cleanAll(jobs: jobs)
+            let detailed = self.cleaner.cleanAllDetailed(jobs: jobs)
+            let results = detailed.map(\.result)
+            let stateUpdates = Self.postCleanStateUpdates(from: detailed)
 
             DispatchQueue.main.async {
-                for result in results {
-                    state.addResult(result)
-                }
+                state.addResults(results)
                 self.finishCleaning(state: state)
-                self.refreshScanCache(for: state)
+                if !stateUpdates.isEmpty {
+                    state.applyTargetStates(stateUpdates)
+                } else {
+                    self.refreshScanCache(for: state)
+                }
 
                 if self.isActive {
                     self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
@@ -256,6 +279,19 @@ final class SchedulerService: ObservableObject {
         state.endCleaning()
     }
 
+    private static func postCleanStateUpdates(
+        from detailed: [DetailedCleaningResult]
+    ) -> [String: TargetPostCleanState] {
+        var updates: [String: TargetPostCleanState] = [:]
+        updates.reserveCapacity(detailed.count)
+        for item in detailed {
+            if let state = item.postCleanState {
+                updates[item.result.targetID] = state
+            }
+        }
+        return updates
+    }
+
     /// The popover and the Targets tab show cached sizes. Refresh them after
     /// a clean so they stop reporting the bytes that were just removed.
     func refreshScanCache(for state: AppState) {
@@ -270,7 +306,7 @@ final class SchedulerService: ObservableObject {
     /// The jobs an unattended run will actually execute: the current workload
     /// snapshot with aggressive locks downgraded unless the user opted in.
     /// Extracted so the snapshot→sanitise→flag wiring is unit-testable without
-    /// driving the async clean. **Main-thread only** (reads `@Published` state).
+    /// driving the async clean. **Main-thread only** (reads observable UI state).
     static func unattendedJobs(for state: AppState) -> [CleaningJob] {
         sanitiseForUnattendedRun(
             state.snapshotCleaningJobs(),
@@ -294,8 +330,8 @@ final class SchedulerService: ObservableObject {
     // MARK: - Notifications
 
     private func requestNotificationPermission() {
-        // The system permission alert would block the UI test suite.
-        guard !LaunchConfiguration.isUITesting else { return }
+        // The system permission alert would block UI tests and is unavailable in logic tests.
+        guard !LaunchConfiguration.isUITesting && !LaunchConfiguration.isRunningUnitTests else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, error in
             if let error = error {
                 self?.log.error("Notification authorisation failed: \(error.localizedDescription, privacy: .public)")
