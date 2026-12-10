@@ -109,25 +109,28 @@ final class VisualReviewUITests: BananaBlitzUITestCase {
         saveScreenshot("\(appearance)-settings-updates", of: settings)
 
         // About, Acknowledgements, Manual, and Keyboard Shortcuts.
+        // Shared About links use `.buttonStyle(.link)`, which macOS exposes as
+        // `.link` rather than `.button`, and SwiftUI static texts store their
+        // text in `value` on macOS — match across label/title/value.
         let about = openAbout()
         saveScreenshot("\(appearance)-about", of: about)
 
-        waitFor(about.buttons["Acknowledgements"].firstMatch).click()
+        waitFor(control(titled: "Acknowledgements", in: about)).click()
         let done = dialogButton("Done")
         waitFor(done)
         saveScreenshot("\(appearance)-about-acknowledgements", of: frontSheet)
         done.click()
         waitUntilGone(done)
 
-        waitFor(about.buttons["BananaBlitz Help"].firstMatch).click()
+        waitFor(control(titled: "BananaBlitz Help", in: about)).click()
         let manual = waitFor(window(titled: "BananaBlitz Help"))
-        waitFor(manual.staticTexts["Getting started"].firstMatch)
+        waitFor(control(titled: "Getting started", in: manual))
         saveScreenshot("\(appearance)-manual", of: manual)
         closeWindow(manual)
 
-        waitFor(about.buttons["Keyboard Shortcuts"].firstMatch).click()
+        waitFor(control(titled: "Keyboard Shortcuts", in: about)).click()
         let shortcuts = waitFor(window(titled: "Keyboard Shortcuts"))
-        waitFor(shortcuts.staticTexts["Blitz Now"].firstMatch)
+        waitFor(control(titled: "Blitz Now", in: shortcuts))
         saveScreenshot("\(appearance)-shortcuts", of: shortcuts)
         closeWindow(shortcuts)
         closeWindow(about)
@@ -159,5 +162,10 @@ final class VisualReviewUITests: BananaBlitzUITestCase {
         }
         waitFor(element(AccessibilityID.Targets.unlock(Fixture.adPrivacy.id)))
         saveScreenshot("\(appearance)-settings-target-locked", of: settings)
+    }
+
+    private func control(titled text: String, in container: XCUIElement) -> XCUIElement {
+        let predicate = NSPredicate(format: "label == %@ OR title == %@ OR value == %@", text, text, text)
+        return container.descendants(matching: .any).matching(predicate).firstMatch
     }
 }
