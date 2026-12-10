@@ -84,6 +84,20 @@ struct SandboxHome {
         (try? fileManager.contentsOfDirectory(atPath: url(for: fixture).path)) ?? []
     }
 
+    /// Replace a fixture path with a symbolic link pointing at a sibling inside
+    /// the sandbox so `PathSafety` refuses to clean it (triggering a real
+    /// failure result for UI tests without touching anything outside the sandbox).
+    func replaceWithSymlink(_ fixture: Fixture) throws {
+        let linkURL = url(for: fixture)
+        if fileManager.fileExists(atPath: linkURL.path) {
+            try fileManager.removeItem(at: linkURL)
+        }
+        try fileManager.createDirectory(at: linkURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let targetURL = home.appendingPathComponent("symlink-target-\(fixture.id)", isDirectory: true)
+        try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+        try fileManager.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+    }
+
     /// True when the fixture path has been replaced by a user-immutable file.
     func isLocked(_ fixture: Fixture) -> Bool {
         let url = self.url(for: fixture)

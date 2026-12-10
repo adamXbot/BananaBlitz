@@ -108,8 +108,56 @@ final class VisualReviewUITests: BananaBlitzUITestCase {
         Thread.sleep(forTimeInterval: 1)
         saveScreenshot("\(appearance)-settings-updates", of: settings)
 
-        // About.
+        // About, Acknowledgements, Manual, and Keyboard Shortcuts.
         let about = openAbout()
         saveScreenshot("\(appearance)-about", of: about)
+
+        waitFor(about.buttons["Acknowledgements"].firstMatch).click()
+        let done = dialogButton("Done")
+        waitFor(done)
+        saveScreenshot("\(appearance)-about-acknowledgements", of: frontSheet)
+        done.click()
+        waitUntilGone(done)
+
+        waitFor(about.buttons["BananaBlitz Help"].firstMatch).click()
+        let manual = waitFor(window(titled: "BananaBlitz Help"))
+        waitFor(manual.staticTexts["Getting started"].firstMatch)
+        saveScreenshot("\(appearance)-manual", of: manual)
+        closeWindow(manual)
+
+        waitFor(about.buttons["Keyboard Shortcuts"].firstMatch).click()
+        let shortcuts = waitFor(window(titled: "Keyboard Shortcuts"))
+        waitFor(shortcuts.staticTexts["Blitz Now"].firstMatch)
+        saveScreenshot("\(appearance)-shortcuts", of: shortcuts)
+        closeWindow(shortcuts)
+        closeWindow(about)
+
+        // Destructive lock preview, failure banner in the popover, and locked
+        // target state (run last so the Targets pop-up never precedes a tab switch).
+        try sandbox.populate(.adPrivacy)
+        try sandbox.replaceWithSymlink(.amsEngagement)
+        selectSettingsTab("Targets")
+        waitFor(element(AccessibilityID.Targets.row(Fixture.adPrivacy.id))).click()
+        choose("Lock with Immutable File", inPopUp: AccessibilityID.Targets.strategy(Fixture.adPrivacy.id))
+
+        openMenuBarPopover()
+        element(AccessibilityID.MenuBar.blitzNow).click()
+        waitFor(confirmWindow)
+        waitFor(element(AccessibilityID.DryRun.lockBadge))
+        waitFor(element(AccessibilityID.DryRun.saveRecovery))
+        saveScreenshot("\(appearance)-menubar-confirm-lock", of: confirmWindow)
+        element(AccessibilityID.DryRun.confirm).click()
+
+        reopenPopoverAfterSheetDismissal()
+        waitFor(element(AccessibilityID.Dashboard.failureBanner), timeout: 30)
+        saveScreenshot("\(appearance)-menubar-failure", of: popoverWindow)
+
+        openSettings()
+        selectSettingsTab("Targets")
+        if !element(AccessibilityID.Targets.strategy(Fixture.adPrivacy.id)).exists {
+            waitFor(element(AccessibilityID.Targets.row(Fixture.adPrivacy.id))).click()
+        }
+        waitFor(element(AccessibilityID.Targets.unlock(Fixture.adPrivacy.id)))
+        saveScreenshot("\(appearance)-settings-target-locked", of: settings)
     }
 }
