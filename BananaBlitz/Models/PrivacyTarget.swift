@@ -12,9 +12,13 @@ struct PrivacyTarget: Identifiable, Codable, Hashable {
     let defaultStrategy: CleaningStrategy
     let isSpecificFile: Bool
 
-    /// Expand ~ to the real home directory
+    /// Expand ~ to the real home directory without NSString bridging on every call.
+    private static let homeDirectory = NSHomeDirectory()
+
     var resolvedPath: String {
-        (path as NSString).expandingTildeInPath
+        if path == "~" { return Self.homeDirectory }
+        if path.hasPrefix("~/") { return Self.homeDirectory + String(path.dropFirst()) }
+        return path
     }
 
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -23,6 +27,21 @@ struct PrivacyTarget: Identifiable, Codable, Hashable {
     // MARK: - Target Registry
 
     static let allTargets: [PrivacyTarget] = basicTargets + strongTargets + paranoidTargets
+
+    /// O(1) lookup table from target ID to target metadata.
+    static let targetsByID: [String: PrivacyTarget] = Dictionary(
+        uniqueKeysWithValues: allTargets.map { ($0.id, $0) }
+    )
+
+    /// Returns only the targets belonging to `level` (non-cumulative),
+    /// reusing the static arrays without allocating or filtering `allTargets`.
+    static func targetsInLevel(_ level: CleaningLevel) -> [PrivacyTarget] {
+        switch level {
+        case .basic:    return basicTargets
+        case .strong:   return strongTargets
+        case .paranoid: return paranoidTargets
+        }
+    }
 
     /// Returns all targets that should be enabled for a given cleaning level.
     /// Basic → basic only. Strong → basic + strong. Paranoid → all.

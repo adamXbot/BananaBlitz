@@ -37,6 +37,6 @@ struct CleaningResult: Identifiable, Codable {
 
     /// Resolve the target name from the target ID
     var targetName: String {
-        PrivacyTarget.allTargets.first(where: { $0.id == targetID })?.name ?? targetID
+        PrivacyTarget.targetsByID[targetID]?.name ?? targetID
     }
 }

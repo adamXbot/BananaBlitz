@@ -249,4 +249,36 @@ final class PrivacyCleanerTests: XCTestCase {
         XCTAssertEqual(result.bytesReclaimed, 150)
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.path), [])
     }
+
+    func test_cleanAllDetailed_runsDisjointJobsInOrderAndReportsPostCleanState() throws {
+        var jobs: [CleaningJob] = []
+        for idx in 0..<6 {
+            let dir = sandbox.appendingPathComponent("parallel-\(idx)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            _ = try writeFile("item.bin", in: dir, contents: String(repeating: "x", count: (idx + 1) * 25))
+            jobs.append(CleaningJob(target: makeTarget(path: dir.path), strategy: .wipeContents))
+        }
+
+        let detailed = cleaner.cleanAllDetailed(jobs: jobs)
+
+        XCTAssertEqual(detailed.count, jobs.count)
+        for (idx, item) in detailed.enumerated() {
+            XCTAssertEqual(item.result.targetID, jobs[idx].target.id)
+            XCTAssertTrue(item.result.success)
+            XCTAssertEqual(item.result.bytesReclaimed, Int64((idx + 1) * 25))
+            XCTAssertEqual(item.postCleanState?.size, 0)
+            XCTAssertEqual(item.postCleanState?.isLocked, false)
+            XCTAssertEqual(item.postCleanState?.exists, true)
+        }
+    }
+
+    func test_isSymbolicLink_detectsBrokenAndValidSymlinksViaLstat() throws {
+        let broken = sandbox.appendingPathComponent("broken-link")
+        try fm.createSymbolicLink(atPath: broken.path, withDestinationPath: "/nonexistent/destination/path")
+        let regular = try writeFile("regular.txt", in: sandbox)
+
+        XCTAssertTrue(PathSafety.isSymbolicLink(at: broken.path))
+        XCTAssertFalse(PathSafety.isSymbolicLink(at: regular.path))
+        XCTAssertFalse(PathSafety.isSymbolicLink(at: sandbox.appendingPathComponent("missing").path))
+    }
 }

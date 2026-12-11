@@ -33,11 +33,14 @@ final class UnbrickScriptGeneratorTests: XCTestCase {
 
     /// `Scripts/unbrick.sh` is committed and bundled into the app (and run
     /// by the Homebrew cask on uninstall), so it must match the generator.
+    /// Reads the copy bundled inside `BananaBlitz.app` so the test also
+    /// verifies the resource copy phase in `project.yml` (and avoids
+    /// external-volume TCC denials on source-tree paths).
     func test_bundledScript_matchesGenerator() throws {
-        let scriptURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Scripts/unbrick.sh")
+        let scriptURL = try XCTUnwrap(
+            Bundle(for: AppState.self).url(forResource: "unbrick", withExtension: "sh"),
+            "Scripts/unbrick.sh must be bundled as an app resource"
+        )
         let bundled = try String(contentsOf: scriptURL, encoding: .utf8)
         XCTAssertEqual(bundled, UnbrickScriptGenerator.script(),
                        "Scripts/unbrick.sh is stale; regenerate it with UnbrickScriptGenerator.write(to:)")

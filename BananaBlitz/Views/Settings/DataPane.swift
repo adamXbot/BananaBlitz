@@ -5,39 +5,63 @@ import SwiftUI
 /// reset. Nothing here is a preference; it is the setup the app needs to
 /// keep working and the ways out when it does not.
 struct DataPane: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
     @Environment(\.openWindow) private var openWindow
 
     @State private var recoveryStatus: String?
     @State private var historyStatus: String?
-    @State private var dryRunReports: [DryRunReport] = []
-    @State private var dryRunSheetPresented = false
-    @State private var selfTestReports: [SelfTest.Report] = []
-    @State private var selfTestSheetPresented = false
+    @State private var dryRunPresentation: DryRunPresentation?
+    @State private var selfTestPresentation: SelfTest.Presentation?
+    @State private var isRescanning = false
+    @State private var isRunningSelfTest = false
+    @State private var isPreparingDryRun = false
+    @State private var isCreatingSnapshot = false
+    @State private var sheetTask: Task<Void, Never>?
+
+    private var isPreparingSheet: Bool {
+        isRunningSelfTest || isPreparingDryRun
+    }
 
     var body: some View {
         Section("Targets") {
-            Button("Re-scan All Targets") {
+            Button(isRescanning ? "Re-scanning…" : "Re-scan All Targets") {
+                guard !isRescanning, !appState.isCurrentlyCleaning else { return }
+                isRescanning = true
+                let preScanLastCleanDate = appState.lastCleanDate
                 Task.detached(priority: .userInitiated) {
                     let summary = TargetScanner.shared.summariseAll()
                     await MainActor.run {
-                        appState.applyScanSummary(summary)
+                        // Don't overwrite post-clean sizes if a clean started
+                        // or finished while this scan was in flight.
+                        if !appState.isCurrentlyCleaning, appState.lastCleanDate == preScanLastCleanDate {
+                            appState.applyScanSummary(summary)
+                        }
+                        isRescanning = false
                     }
                 }
             }
+            .disabled(isRescanning || appState.isCurrentlyCleaning)
+            .accessibilityIdentifier(AccessibilityID.Settings.rescan)
 
-            Button("Run Self-Test…") {
-                Task.detached(priority: .userInitiated) {
-                    let reports = SelfTest.run()
-                    await MainActor.run {
-                        selfTestReports = reports
-                        selfTestSheetPresented = true
-                    }
+            Button(isRunningSelfTest ? "Running Self-Test…" : "Run Self-Test…") {
+                guard !isPreparingSheet else { return }
+                isRunningSelfTest = true
+                sheetTask = Task {
+                    let reports = await Task.detached(priority: .userInitiated) {
+                        SelfTest.run()
+                    }.value
+                    isRunningSelfTest = false
+                    guard !Task.isCancelled else { return }
+                    selfTestPresentation = SelfTest.Presentation(reports: reports)
                 }
             }
+            .disabled(isPreparingSheet)
+            .accessibilityIdentifier(AccessibilityID.Settings.selfTest)
 
-            Button("Preview Next Clean…") {
+            Button(isPreparingDryRun ? "Preparing Preview…" : "Preview Next Clean…") {
+                guard !isPreparingSheet else { return }
+                isPreparingDryRun = true
                 // Preview what the *scheduled* run will actually do: apply
                 // the same unattended downgrade so the sheet doesn't show a
                 // destructive lock that won't happen on schedule.
@@ -45,20 +69,31 @@ struct DataPane: View {
                     appState.snapshotCleaningJobs(),
                     allowAggressive: appState.allowAggressiveScheduledClean
                 )
-                Task.detached(priority: .userInitiated) {
-                    let reports = DryRun.plan(jobs: jobs)
-                    await MainActor.run {
-                        dryRunReports = reports
-                        dryRunSheetPresented = true
-                    }
+                sheetTask = Task {
+                    let reports = await Task.detached(priority: .userInitiated) {
+                        DryRun.plan(jobs: jobs)
+                    }.value
+                    isPreparingDryRun = false
+                    guard !Task.isCancelled else { return }
+                    dryRunPresentation = DryRunPresentation(reports: reports)
                 }
             }
+            .disabled(isPreparingSheet)
+            .accessibilityIdentifier(AccessibilityID.Settings.dryRun)
         }
-        .sheet(isPresented: $dryRunSheetPresented) {
-            DryRunSheet(reports: dryRunReports) { dryRunSheetPresented = false }
+        .onDisappear {
+            sheetTask?.cancel()
+            sheetTask = nil
+            isRunningSelfTest = false
+            isPreparingDryRun = false
         }
-        .sheet(isPresented: $selfTestSheetPresented) {
-            SelfTestSheet(reports: selfTestReports) { selfTestSheetPresented = false }
+        // `.sheet(item:)` hands the data to the sheet: with `isPresented` plus
+        // a separate array the sheet could open with an empty report list.
+        .sheet(item: $dryRunPresentation) { presentation in
+            DryRunSheet(reports: presentation.reports) { dryRunPresentation = nil }
+        }
+        .sheet(item: $selfTestPresentation) { presentation in
+            SelfTestSheet(reports: presentation.reports) { selfTestPresentation = nil }
         }
 
         Section("Recovery") {
@@ -67,16 +102,23 @@ struct DataPane: View {
                     recoveryStatus = message
                 }
             }
+            .accessibilityIdentifier(AccessibilityID.Settings.saveRecoveryScript)
 
             VStack(alignment: .leading, spacing: 4) {
-                Button("Create Local Snapshot") {
+                Button(isCreatingSnapshot ? "Creating Snapshot…" : "Create Local Snapshot") {
                     createSnapshot()
                 }
+                .disabled(isCreatingSnapshot)
+                .accessibilityIdentifier(AccessibilityID.Settings.createSnapshot)
                 if let recoveryStatus {
                     Text(recoveryStatus)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                        .accessibilityIdentifier(AccessibilityID.Settings.recoveryStatus)
+                        // New identity per message: a text whose string merely
+                        // changes can keep a stale accessibility value.
+                        .id(recoveryStatus)
                 }
             }
         }
@@ -88,11 +130,14 @@ struct DataPane: View {
                         historyStatus = message
                     }
                 }
+                .accessibilityIdentifier(AccessibilityID.Settings.exportHistory)
                 if let historyStatus {
                     Text(historyStatus)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                        .accessibilityIdentifier(AccessibilityID.Settings.historyStatus)
+                        .id(historyStatus)
                 }
             }
         }
@@ -107,8 +152,17 @@ struct DataPane: View {
             ) {
                 scheduler.stop()
                 appState.resetAll()
-                NSApplication.shared.activate()
-                openWindow(id: "onboarding")
+                // Close Settings so setup is not left behind it. The dialog is
+                // key right now and Settings is its parent; the close is
+                // deferred a tick because a window cannot close while the
+                // dialog sheet is still attached to it.
+                let keyWindow = NSApplication.shared.keyWindow
+                let settings = keyWindow?.sheetParent ?? keyWindow
+                DispatchQueue.main.async {
+                    settings?.close()
+                    NSApplication.shared.activate()
+                    openWindow(id: "onboarding")
+                }
             }
         }
     }
@@ -116,8 +170,11 @@ struct DataPane: View {
     // MARK: - Snapshot
 
     private func createSnapshot() {
+        guard !isCreatingSnapshot else { return }
+        isCreatingSnapshot = true
         recoveryStatus = "Creating local snapshot…"
         SnapshotService.shared.createSnapshot { result in
+            isCreatingSnapshot = false
             switch result {
             case .success(let name):
                 let label = name.map { " \($0)" } ?? ""

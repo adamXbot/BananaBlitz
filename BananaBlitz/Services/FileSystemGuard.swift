@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Handles the aggressive "replace with immutable file" strategy.
@@ -52,7 +53,11 @@ final class FileSystemGuard {
     func lockTarget(_ target: PrivacyTarget) throws {
         let path = target.resolvedPath
         try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
+        try lockValidatedTarget(target, path: path)
+    }
 
+    /// Lock a target whose path has already passed `PathSafety.validateTargetPath`.
+    func lockValidatedTarget(_ target: PrivacyTarget, path: String) throws {
         // Nothing here yet — no data to protect, so create the lock directly.
         // Still clean up a stray stub if flag-setting fails, so a failure never
         // leaves a bogus non-immutable file occupying the path.
@@ -156,36 +161,26 @@ final class FileSystemGuard {
     /// "exists and isn't a dir," which falsely reported any unrelated stray file
     /// as locked.
     func isLocked(_ target: PrivacyTarget) -> Bool {
-        let path = target.resolvedPath
-        var isDir: ObjCBool = false
+        Self.isLocked(at: target.resolvedPath, isSpecificFile: target.isSpecificFile)
+    }
 
-        guard fileManager.fileExists(atPath: path, isDirectory: &isDir) else {
-            return false
-        }
+    /// Single-syscall lock check via POSIX `stat`: verifies existence,
+    /// non-directory status (for directory targets), and `UF_IMMUTABLE` in one call.
+    static func isLocked(at path: String, isSpecificFile: Bool) -> Bool {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return false }
 
-        if !target.isSpecificFile && isDir.boolValue {
+        if !isSpecificFile && (st.st_mode & S_IFMT) == S_IFDIR {
             // Directory target that still exists as a directory — not locked.
             return false
         }
 
         // For both directory targets that have been collapsed to a file, and for
         // specific-file targets, "locked" requires the user-immutable flag.
-        return isUserImmutable(at: path)
+        return (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
     }
 
     // MARK: - Immutable Flag
-
-    /// Read the user-immutable flag using URLResourceValues.
-    private func isUserImmutable(at path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        do {
-            let values = try url.resourceValues(forKeys: [.isUserImmutableKey])
-            return values.isUserImmutable ?? false
-        } catch {
-            log.debug("Failed to read isUserImmutable for \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            return false
-        }
-    }
 
     /// Set or clear the user-immutable flag (`UF_IMMUTABLE`) without spawning
     /// a subprocess. Equivalent to `chflags uchg` / `chflags nouchg`.

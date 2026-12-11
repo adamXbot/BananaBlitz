@@ -1,15 +1,13 @@
 import SwiftUI
+import AppKit
 
 /// The menu bar popover: the shared header, the app's status, Blitz Now,
 /// the dashboard, a per-level summary, then the shared footer.
 struct MenuBarView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
     @Environment(\.openWindow) private var openWindow
-    @State private var pendingCleanReports: [DryRunReport] = []
-    @State private var cleanConfirmationPresented = false
     @State private var isPreparingCleanPreview = false
-    @State private var cleanOutcome: CleanOutcome?
 
     private let app = SurfaceApp.bananaBlitz
 
@@ -24,17 +22,24 @@ struct MenuBarView: View {
             if !appState.hasCompletedOnboarding {
                 onboardingPrompt
             } else {
-                statusSection
+                // One shared 60-second clock refreshes relative timestamps
+                // ("Cleaned 5 min ago", countdown, recent activity rows)
+                // without spawning per-second timers across 30 history rows.
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    VStack(spacing: 0) {
+                        statusContent(now: context.date)
 
-                // Blitz Now button
-                actionSection
+                        // Blitz Now button
+                        actionSection
 
-                Divider().opacity(0.3)
+                        Divider().opacity(0.3)
 
-                // Dashboard: stats, failures and recent activity
-                DashboardView()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                        // Dashboard: stats, failures and recent activity
+                        DashboardView(referenceDate: context.date)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    }
+                }
 
                 Divider().opacity(0.3)
 
@@ -51,43 +56,20 @@ struct MenuBarView: View {
         }
         .frame(width: 320)
         .background(Color(.windowBackgroundColor))
-        .sheet(isPresented: $cleanConfirmationPresented) {
-            DryRunSheet(
-                reports: pendingCleanReports,
-                title: "Confirm Blitz",
-                confirmTitle: "Blitz Now",
-                confirmRole: .destructive,
-                onClose: { cleanConfirmationPresented = false },
-                onConfirm: {
-                    cleanConfirmationPresented = false
-                    scheduler.performManualClean { results in
-                        // Empty means the run was skipped (another clean in
-                        // flight); don't overwrite the last real outcome.
-                        guard !results.isEmpty else { return }
-                        let succeeded = results.filter(\.success).count
-                        cleanOutcome = CleanOutcome(
-                            succeeded: succeeded,
-                            failed: results.count - succeeded,
-                            skipped: results.filter { $0.note != nil }.count,
-                            bytes: results.reduce(Int64(0)) { $0 + $1.bytesReclaimed }
-                        )
-                    }
-                }
-            )
-        }
     }
 
     // MARK: - Status
 
-    private var statusSection: some View {
+    private func statusContent(now: Date) -> some View {
         HStack(alignment: .top) {
-            StatusDot(color: statusColor)
+            StatusDot(color: statusColor(now: now))
                 .padding(.top, 4)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(appState.statusSummary)
+                Text(appState.statusSummary(relativeTo: now))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.MenuBar.status)
 
                 if scheduler.isActive, let timeLeft = scheduler.timeUntilNextClean {
                     HStack(spacing: 4) {
@@ -97,6 +79,8 @@ struct MenuBarView: View {
                             .font(.system(size: 10))
                     }
                     .foregroundStyle(.tertiary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(AccessibilityID.MenuBar.nextClean)
                 }
             }
 
@@ -107,6 +91,7 @@ struct MenuBarView: View {
                 Text(appState.scheduleInterval.displayName)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.MenuBar.scheduleLabel)
 
                 Button {
                     appState.isPaused.toggle()
@@ -121,6 +106,7 @@ struct MenuBarView: View {
                     .foregroundStyle(appState.isPaused ? .orange : .secondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier(AccessibilityID.MenuBar.pauseResume)
             }
         }
         .padding(.horizontal, 16)
@@ -140,8 +126,9 @@ struct MenuBarView: View {
             ) {
                 prepareManualClean()
             }
+            .accessibilityIdentifier(AccessibilityID.MenuBar.blitzNow)
 
-            if let outcome = cleanOutcome, !appState.isCurrentlyCleaning {
+            if let outcome = appState.lastManualCleanOutcome, !appState.isCurrentlyCleaning {
                 cleanOutcomeRow(outcome)
             }
         }
@@ -161,7 +148,7 @@ struct MenuBarView: View {
     }
 
     private func targetLevelRow(_ level: CleaningLevel) -> some View {
-        let targets = PrivacyTarget.allTargets.filter { $0.level == level }
+        let targets = PrivacyTarget.targetsInLevel(level)
         let enabledCount = targets.filter { appState.isTargetEnabled($0) }.count
         let totalSize = targets.reduce(Int64(0)) { $0 + (appState.scanResults[$1.id] ?? 0) }
 
@@ -184,6 +171,8 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(AccessibilityID.MenuBar.levelRow(level.rawValue))
     }
 
     // MARK: - Onboarding Prompt
@@ -199,18 +188,19 @@ struct MenuBarView: View {
                 NSApplication.shared.activate()
                 openWindow(id: "onboarding")
             }
+            .accessibilityIdentifier(AccessibilityID.MenuBar.getStarted)
         }
         .padding(20)
     }
 
     // MARK: - Helpers
 
-    private var statusColor: Color {
+    private func statusColor(now: Date) -> Color {
         if appState.isCurrentlyCleaning { return .blue }
         if appState.isPaused { return .orange }
         guard let last = appState.lastCleanDate else { return .gray }
 
-        let elapsed = Date().timeIntervalSince(last)
+        let elapsed = now.timeIntervalSince(last)
         let interval = appState.scheduleInterval.rawValue
 
         if interval == 0 { return .green }
@@ -228,7 +218,7 @@ struct MenuBarView: View {
     /// Inline result of the last manual blitz. Failures are also listed in
     /// the dashboard banner directly below.
     @ViewBuilder
-    private func cleanOutcomeRow(_ outcome: CleanOutcome) -> some View {
+    private func cleanOutcomeRow(_ outcome: ManualCleanOutcome) -> some View {
         HStack(spacing: 6) {
             Image(systemName: outcome.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
@@ -239,23 +229,16 @@ struct MenuBarView: View {
                      + (outcome.skipped > 0 ? " · \(outcome.skipped) locked, skipped" : ""))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.MenuBar.outcome)
             } else {
                 Text("\(outcome.succeeded) cleaned · \(outcome.failed) failed")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.orange)
+                    .accessibilityIdentifier(AccessibilityID.MenuBar.outcome)
             }
             Spacer()
         }
         .transition(.opacity)
-    }
-
-    /// Summary of the most recent manual blitz, shown inline in the popover.
-    private struct CleanOutcome {
-        let succeeded: Int
-        let failed: Int
-        /// Successful results that touched nothing because the target is locked.
-        let skipped: Int
-        let bytes: Int64
     }
 
     private func prepareManualClean() {
@@ -264,15 +247,17 @@ struct MenuBarView: View {
         let jobs = appState.snapshotCleaningJobs()
         guard !jobs.isEmpty else { return }
 
-        cleanOutcome = nil // clear the previous run's result
+        appState.lastManualCleanOutcome = nil // clear the previous run's result
 
         isPreparingCleanPreview = true
         Task.detached(priority: .userInitiated) {
             let reports = DryRun.plan(jobs: jobs)
             await MainActor.run {
-                pendingCleanReports = reports
+                // The popover may have closed meanwhile (it does whenever the
+                // app changes activation); the click still asked for this.
                 isPreparingCleanPreview = false
-                cleanConfirmationPresented = true
+                NSApplication.shared.activate()
+                openWindow(id: "confirm-blitz", value: DryRunPresentation(reports: reports))
             }
         }
     }

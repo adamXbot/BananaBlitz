@@ -1,4 +1,15 @@
+import Darwin
 import Foundation
+
+/// Single-pass filesystem metrics for one privacy target.
+struct TargetStats {
+    let size: Int64
+    let itemCount: Int
+    let exists: Bool
+    let isLocked: Bool
+
+    static let missing = TargetStats(size: 0, itemCount: 0, exists: false, isLocked: false)
+}
 
 /// A pre-computed snapshot of every target's size + lock state.
 /// View code reads from `AppState.scanResults` / `AppState.lockStates`,
@@ -18,57 +29,104 @@ final class TargetScanner {
     static let shared = TargetScanner()
 
     private let fileManager = FileManager.default
+    private static let directoryKeys: [URLResourceKey] = [.fileSizeKey, .isSymbolicLinkKey]
+    private static let directoryKeySet: Set<URLResourceKey> = Set(directoryKeys)
 
     // MARK: - Scanning
 
-    /// Scan all targets and return a dictionary of targetID → size in bytes.
+    /// Scan all targets concurrently and return a dictionary of targetID → size in bytes.
     func scanAll() -> [String: Int64] {
-        var results: [String: Int64] = [:]
-        for target in PrivacyTarget.allTargets {
-            results[target.id] = targetSize(target)
-        }
-        return results
+        scan(targets: PrivacyTarget.allTargets)
     }
 
-    /// Scan all targets and return both sizes and lock states. Run off-main.
+    /// Scan all targets concurrently in a single pass per target, returning
+    /// sizes, lock states, and presence. Run off-main.
     func summariseAll() -> ScanSummary {
+        let targets = PrivacyTarget.allTargets
+        var results = Array<TargetStats>(repeating: .missing, count: targets.count)
+
+        results.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: targets.count) { index in
+                autoreleasepool {
+                    let fm = FileManager()
+                    buffer[index] = self.stats(for: targets[index], fileManager: fm)
+                }
+            }
+        }
+
         var sizes: [String: Int64] = [:]
         var locks: [String: Bool] = [:]
         var presence: [String: Bool] = [:]
-        for target in PrivacyTarget.allTargets {
-            sizes[target.id] = targetSize(target)
-            locks[target.id] = FileSystemGuard.shared.isLocked(target)
-            presence[target.id] = targetExists(target)
+        sizes.reserveCapacity(targets.count)
+        locks.reserveCapacity(targets.count)
+        presence.reserveCapacity(targets.count)
+
+        for (index, target) in targets.enumerated() {
+            let stat = results[index]
+            sizes[target.id] = stat.size
+            locks[target.id] = stat.isLocked
+            presence[target.id] = stat.exists
         }
         return ScanSummary(sizes: sizes, lockStates: locks, presence: presence)
     }
 
-    /// Scan targets in a specific level.
+    /// Scan targets in a specific level concurrently.
     func scan(level: CleaningLevel) -> [String: Int64] {
+        scan(targets: PrivacyTarget.targets(for: level))
+    }
+
+    private func scan(targets: [PrivacyTarget]) -> [String: Int64] {
+        var sizesByIndex = Array<Int64>(repeating: 0, count: targets.count)
+
+        sizesByIndex.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: targets.count) { index in
+                autoreleasepool {
+                    let fm = FileManager()
+                    buffer[index] = self.stats(for: targets[index], fileManager: fm).size
+                }
+            }
+        }
+
         var results: [String: Int64] = [:]
-        for target in PrivacyTarget.targets(for: level) {
-            results[target.id] = targetSize(target)
+        results.reserveCapacity(targets.count)
+        for (index, target) in targets.enumerated() {
+            results[target.id] = sizesByIndex[index]
         }
         return results
     }
 
     // MARK: - Individual Target Info
 
-    /// Calculate the total size of a target on disk.
-    func targetSize(_ target: PrivacyTarget) -> Int64 {
+    /// Single-pass inspection of a target: existence, lock flag, total byte size,
+    /// and item count without walking the directory tree more than once.
+    func stats(for target: PrivacyTarget, fileManager: FileManager = .default) -> TargetStats {
         let path = target.resolvedPath
-
-        if target.isSpecificFile {
-            guard let attrs = try? fileManager.attributesOfItem(atPath: path) else { return 0 }
-            return (attrs[.size] as? Int64) ?? 0
+        var st = stat()
+        guard stat(path, &st) == 0 else {
+            return .missing
         }
 
-        return directorySize(path: path)
+        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+        let isImmutable = (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
+
+        if target.isSpecificFile || !isDir {
+            let size = Int64(st.st_size)
+            return TargetStats(size: size, itemCount: 1, exists: true, isLocked: isImmutable)
+        }
+
+        let (size, count) = directoryStats(path: path, fileManager: fileManager)
+        return TargetStats(size: size, itemCount: count, exists: true, isLocked: false)
+    }
+
+    /// Calculate the total size of a target on disk.
+    func targetSize(_ target: PrivacyTarget) -> Int64 {
+        stats(for: target, fileManager: fileManager).size
     }
 
     /// Check if a target path exists on disk.
     func targetExists(_ target: PrivacyTarget) -> Bool {
-        fileManager.fileExists(atPath: target.resolvedPath)
+        var st = stat()
+        return stat(target.resolvedPath, &st) == 0
     }
 
     /// Check if a target is currently locked (replaced with immutable file).
@@ -79,52 +137,43 @@ final class TargetScanner {
 
     /// Count the number of files inside a target directory.
     func fileCount(_ target: PrivacyTarget) -> Int {
-        let path = target.resolvedPath
-        guard !target.isSpecificFile else { return fileManager.fileExists(atPath: path) ? 1 : 0 }
-        guard let enumerator = fileManager.enumerator(atPath: path) else { return 0 }
-
-        var count = 0
-        while enumerator.nextObject() != nil {
-            count += 1
-        }
-        return count
+        stats(for: target, fileManager: fileManager).itemCount
     }
 
     // MARK: - Helpers
 
-    /// Recursively calculate the size of a directory.
-    /// Skips symbolic links to avoid following them out of the target tree.
+    /// Recursively calculate the size and item count of a directory in one pass.
+    /// Skips symbolic links for size to avoid following them out of the target tree.
     /// Hidden files and package contents are counted, because a wipe deletes
     /// them too — the number shown must match the number reclaimed.
-    private func directorySize(path: String) -> Int64 {
-        var isDir: ObjCBool = false
-        guard fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-            // If it's a file (possibly a lock file), return its size.
-            if let attrs = try? fileManager.attributesOfItem(atPath: path) {
-                return (attrs[.size] as? Int64) ?? 0
-            }
-            return 0
-        }
-
-        let url = URL(fileURLWithPath: path)
-        let keys: [URLResourceKey] = [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey]
+    private func directoryStats(path: String, fileManager: FileManager) -> (size: Int64, count: Int) {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
         guard let enumerator = fileManager.enumerator(
             at: url,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: Self.directoryKeys,
             options: []
-        ) else { return 0 }
+        ) else { return (0, 0) }
 
         var totalSize: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            do {
-                let values = try fileURL.resourceValues(forKeys: Set(keys))
-                if values.isSymbolicLink == true { continue }
-                if let size = values.fileSize { totalSize += Int64(size) }
-            } catch {
-                continue
+        var itemCount = 0
+        let keySet = Self.directoryKeySet
+
+        while true {
+            let hasMore = autoreleasepool { () -> Bool in
+                guard let fileURL = enumerator.nextObject() as? URL else {
+                    return false
+                }
+                itemCount += 1
+                if let values = try? fileURL.resourceValues(forKeys: keySet),
+                   values.isSymbolicLink != true,
+                   let size = values.fileSize {
+                    totalSize += Int64(size)
+                }
+                return true
             }
+            if !hasMore { break }
         }
-        return totalSize
+        return (totalSize, itemCount)
     }
 }
 

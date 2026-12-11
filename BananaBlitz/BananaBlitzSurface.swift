@@ -46,8 +46,9 @@ enum BananaBlitzSurface {
     static let releaseNotes = URL(string: "https://github.com/adamXbot/BananaBlitz/releases")!
 
     /// The real app icon at header size, for `SurfacePopoverHeader`.
+    /// Cached once so `MenuBarView.body` doesn't re-rasterize an `NSImage` on every render.
     @MainActor
-    static var popoverMark: Image {
+    static let popoverMark: Image = {
         guard let source = NSApplication.shared.applicationIconImage else {
             return Image(nsImage: MenuBarIconStyle.monoBananaTemplate)
         }
@@ -56,7 +57,7 @@ enum BananaBlitzSurface {
             return true
         }
         return Image(nsImage: sized)
-    }
+    }()
 
     /// Sparkle's LICENSE file, reproduced in full for the Acknowledgements sheet.
     static let sparkleLicence = """

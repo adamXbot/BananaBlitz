@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Step 3: Scan all targets and show categorised results.
 struct ScanStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @Binding var scanResults: [String: Int64]
     @Binding var isScanning: Bool
 
@@ -14,6 +14,7 @@ struct ScanStepView: View {
             VStack(spacing: 8) {
                 Text(isScanning ? "Scanning your system..." : "Scan Complete")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.scanTitle)
 
                 if isScanning {
                     ProgressView()
@@ -23,6 +24,7 @@ struct ScanStepView: View {
                     Text("Found \(totalSize.formattedBytes) of tracking data across \(foundTargetCount) targets")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier(AccessibilityID.Onboarding.scanSummary)
                 }
             }
             .padding(.top, 16)
@@ -64,7 +66,7 @@ struct ScanStepView: View {
     // MARK: - Level Card
 
     private func levelCard(_ level: CleaningLevel) -> some View {
-        let targets = PrivacyTarget.allTargets.filter { $0.level == level }
+        let targets = PrivacyTarget.targetsInLevel(level)
         let levelSize = targets.reduce(Int64(0)) { $0 + (scanResults[$1.id] ?? 0) }
         let foundCount = targets.filter { (scanResults[$0.id] ?? 0) > 0 }.count
         let isRevealed = revealedLevels.contains(level)
@@ -145,9 +147,6 @@ struct ScanStepView: View {
         )
         .opacity(isRevealed ? 1 : 0)
         .offset(y: isRevealed ? 0 : 10)
-        .onTapGesture {
-            // Toggle expansion could be added here
-        }
     }
 
     // MARK: - FDA Banner
@@ -187,6 +186,7 @@ struct ScanStepView: View {
                         .strokeBorder(Color.orange.opacity(0.3), lineWidth: 1)
                 )
         )
+        .accessibilityIdentifier(AccessibilityID.Onboarding.scanAccessBanner)
     }
 
     // MARK: - Helpers

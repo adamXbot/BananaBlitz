@@ -35,7 +35,7 @@ final class SchedulerServiceTests: XCTestCase {
 
     private func clearUserDefaults() {
         for key in Self.userDefaultsKeysToClear {
-            UserDefaults.standard.removeObject(forKey: key)
+            LaunchConfiguration.defaults.removeObject(forKey: key)
         }
     }
 
@@ -209,6 +209,96 @@ final class SchedulerServiceTests: XCTestCase {
         wait(for: [released], timeout: 5)
 
         XCTAssertEqual(spy.receivedJobCount, PrivacyTarget.basicTargets.count)
+    }
+
+    // MARK: - Launch bootstrap gating
+
+    func test_shouldBootstrap_requiresCompletedOnboardingAndNonUnitTestHost() {
+        XCTAssertTrue(BananaBlitzApp.shouldBootstrap(hasCompletedOnboarding: true, isRunningUnitTests: false))
+        XCTAssertFalse(BananaBlitzApp.shouldBootstrap(hasCompletedOnboarding: false, isRunningUnitTests: false))
+        XCTAssertFalse(BananaBlitzApp.shouldBootstrap(hasCompletedOnboarding: true, isRunningUnitTests: true))
+        XCTAssertFalse(BananaBlitzApp.shouldBootstrap(hasCompletedOnboarding: false, isRunningUnitTests: true))
+    }
+
+    func test_prepareCompletedLaunch_doesNotCatchUpOnReDefaultedEmptyTargets() {
+        let spy = SpyCleaner()
+        let scheduler = SchedulerService(cleaner: spy)
+        let state = AppState(persistenceURL: tempURL)
+        state.notificationStyle = .silent
+        // Overdue, but user deselected every target.
+        state.lastCleanDate = Date().addingTimeInterval(-2 * state.scheduleInterval.rawValue)
+        XCTAssertTrue(state.enabledTargetIDs.isEmpty)
+
+        BananaBlitzApp.prepareCompletedLaunch(appState: state, scheduler: scheduler)
+        defer { scheduler.stop() }
+
+        XCTAssertFalse(state.isCurrentlyCleaning, "catch-up must not run on re-defaulted targets")
+        XCTAssertEqual(spy.receivedJobCount, 0)
+        XCTAssertTrue(scheduler.isConfigured)
+        XCTAssertTrue(scheduler.isActive)
+        XCTAssertFalse(state.enabledTargetIDs.isEmpty, "defaults are healed after configure")
+    }
+
+    func test_prepareCompletedLaunch_runsCatchUpWhenOverdueWithEnabledTargets() {
+        let spy = SpyCleaner()
+        let scheduler = SchedulerService(cleaner: spy)
+        let state = AppState(persistenceURL: tempURL)
+        state.setDefaultTargets(for: .basic)
+        state.notificationStyle = .silent
+        state.lastCleanDate = Date().addingTimeInterval(-2 * state.scheduleInterval.rawValue)
+
+        let released = expectation(description: "launch catch-up completed")
+        func poll() {
+            if !state.isCurrentlyCleaning {
+                released.fulfill()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: poll)
+            }
+        }
+
+        BananaBlitzApp.prepareCompletedLaunch(appState: state, scheduler: scheduler)
+        defer { scheduler.stop() }
+        XCTAssertTrue(state.isCurrentlyCleaning)
+        poll()
+        wait(for: [released], timeout: 5)
+
+        XCTAssertEqual(spy.receivedJobCount, PrivacyTarget.basicTargets.count)
+    }
+
+    func test_prepareCompletedLaunch_skipsReconfigureWhenAlreadyConfigured() {
+        let spy = SpyCleaner()
+        let scheduler = SchedulerService(cleaner: spy)
+        let state = AppState(persistenceURL: tempURL)
+        state.setDefaultTargets(for: .basic)
+        state.notificationStyle = .silent
+
+        scheduler.configure(with: state)
+        defer { scheduler.stop() }
+        let fixedNextClean = Date().addingTimeInterval(600)
+        scheduler.nextCleanDate = fixedNextClean
+
+        // Simulates first popover open after `finishOnboarding()` already called `configure`.
+        BananaBlitzApp.prepareCompletedLaunch(appState: state, scheduler: scheduler)
+
+        XCTAssertEqual(scheduler.nextCleanDate, fixedNextClean,
+                       "already-configured scheduler must not push nextCleanDate forward")
+    }
+
+    func test_stop_detachesStateSoUpdateScheduleCannotReArmMidOnboarding() {
+        let scheduler = SchedulerService(cleaner: SpyCleaner())
+        let state = AppState(persistenceURL: tempURL)
+        state.notificationStyle = .silent
+
+        scheduler.configure(with: state)
+        XCTAssertTrue(scheduler.isConfigured)
+        XCTAssertTrue(scheduler.isActive)
+
+        scheduler.stop()
+        XCTAssertFalse(scheduler.isConfigured)
+        XCTAssertFalse(scheduler.isActive)
+
+        scheduler.updateSchedule()
+        XCTAssertFalse(scheduler.isActive, "updateSchedule must remain dormant after stop() until reconfigured")
     }
 }
 

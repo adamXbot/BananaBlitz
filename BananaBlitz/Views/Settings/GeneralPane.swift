@@ -4,7 +4,7 @@ import UserNotifications
 /// Settings ▸ General: startup, the menu bar item, notifications and the
 /// Full Disk Access status. The scaffold adds the About button after it.
 struct GeneralPane: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @ObservedObject var menuBar: SurfaceMenuBarPreference
 
     @State private var notificationAuthorization: UNAuthorizationStatus?
@@ -12,6 +12,8 @@ struct GeneralPane: View {
     private let app = SurfaceApp.bananaBlitz
 
     var body: some View {
+        @Bindable var appState = appState
+
         Section("Startup") {
             SurfaceLaunchAtLoginRow(app: app)
         }
@@ -25,12 +27,14 @@ struct GeneralPane: View {
                     info: "A small dot on the banana: green while the schedule is armed, grey while it is paused, blue during a clean, and orange until setup is finished."
                 )
             }
+            .accessibilityIdentifier(AccessibilityID.Settings.menuBarStatus)
             Toggle(isOn: $appState.enableKeyboardShortcut) {
                 SurfaceInfoLabel(
                     "Open with ⌘⌃B from anywhere",
                     info: "A global shortcut that opens the menu bar item from any app. Off by default."
                 )
             }
+            .accessibilityIdentifier(AccessibilityID.Settings.keyboardShortcut)
         }
 
         Section("Notifications") {
@@ -47,6 +51,7 @@ struct GeneralPane: View {
                     )
                 }
                 .pickerStyle(.segmented)
+                .accessibilityIdentifier(AccessibilityID.Settings.notificationStyle)
 
                 notificationWarning
             }
@@ -58,6 +63,7 @@ struct GeneralPane: View {
                 Button("Open System Settings…") {
                     PermissionChecker.shared.openFullDiskAccessSettings()
                 }
+                .accessibilityIdentifier(AccessibilityID.Settings.openFullDiskAccess)
             } label: {
                 SurfaceInfoLabel(
                     "Full Disk Access",
@@ -66,6 +72,7 @@ struct GeneralPane: View {
                 Text(appState.fullDiskAccessGranted ? "Granted" : "Not granted: protected targets cannot be read or cleaned")
                     .font(.caption)
                     .foregroundStyle(appState.fullDiskAccessGranted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                    .accessibilityIdentifier(AccessibilityID.Settings.fullDiskAccessStatus)
             }
         }
         .task { await pollFullDiskAccess() }
@@ -127,8 +134,9 @@ struct GeneralPane: View {
 
     // MARK: - Full Disk Access
 
-    /// Refresh the cached status every couple of seconds while the pane is
-    /// visible, so the caption updates as the user toggles System Settings.
+    /// Refresh the cached status while the pane is visible, polling quickly
+    /// while waiting for the user to grant access and backing off with
+    /// coalesced wakeups once granted.
     private func pollFullDiskAccess() async {
         while !Task.isCancelled {
             let granted = await Task.detached(priority: .utility) {
@@ -139,7 +147,11 @@ struct GeneralPane: View {
                     appState.fullDiskAccessGranted = granted
                 }
             }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if granted {
+                try? await Task.sleep(for: .seconds(15), tolerance: .seconds(5))
+            } else {
+                try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
+            }
         }
     }
 }
