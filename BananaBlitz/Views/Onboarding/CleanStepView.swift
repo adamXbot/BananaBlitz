@@ -39,8 +39,9 @@ struct CleanStepView: View {
                 confirmRole: .destructive,
                 onClose: { self.confirmation = nil },
                 onConfirm: {
+                    let confirmedJobs = confirmation.jobs
                     self.confirmation = nil
-                    startCleaning()
+                    startCleaning(jobs: confirmedJobs)
                 }
             )
         }
@@ -218,7 +219,7 @@ struct CleanStepView: View {
         }
     }
 
-    private func startCleaning() {
+    private func startCleaning(jobs confirmedJobs: [CleaningJob]) {
         // Acquire the shared clean mutex so this first-run clean can't race a
         // scheduled / catch-up clean against the same ~/Library paths.
         guard appState.beginCleaningIfIdle() else {
@@ -227,9 +228,8 @@ struct CleanStepView: View {
         }
         isCleaning = true
 
-        // Snapshot the workload on the main thread so the background task
-        // never reads observable UI state off-main.
-        let jobs = appState.snapshotCleaningJobs()
+        // Execute the exact jobs reviewed in the confirmation sheet.
+        let jobs = confirmedJobs
 
         DispatchQueue.global(qos: .userInitiated).async {
             var allResults: [CleaningResult] = []

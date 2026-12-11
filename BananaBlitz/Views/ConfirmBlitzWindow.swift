@@ -11,17 +11,30 @@ struct ConfirmBlitzWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
+        let validPresentation = presentation?.isFromCurrentLaunch == true ? presentation : nil
         DryRunSheet(
-            reports: presentation?.reports ?? [],
+            reports: validPresentation?.reports ?? [],
             title: "Confirm Blitz",
             confirmTitle: "Blitz Now",
             confirmRole: .destructive,
             onClose: close,
             onConfirm: {
-                scheduler.performManualCleanRecordingOutcome()
+                guard let validPresentation else {
+                    close()
+                    return
+                }
+                // Execute the exact (target, strategy) plan the user reviewed
+                // rather than re-snapshotting AppState, so a concurrent edit
+                // cannot silently escalate a wipe to a destructive lock.
+                scheduler.performManualCleanRecordingOutcome(jobs: validPresentation.jobs)
                 close()
             }
         )
+        .onAppear {
+            if validPresentation == nil {
+                close()
+            }
+        }
     }
 
     private func close() {

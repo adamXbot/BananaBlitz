@@ -117,12 +117,13 @@ struct MenuBarView: View {
 
     private var actionSection: some View {
         VStack(spacing: 8) {
-            // The primary action in the popover takes ⌘↩.
+            // The primary action in the popover takes ⌘↩ (requiring Command
+            // avoids triggering a clean with a stray double-Return).
             CleanButton(
                 title: cleanButtonTitle,
                 icon: "bolt.fill",
                 isLoading: appState.isCurrentlyCleaning || isPreparingCleanPreview,
-                shortcut: .defaultAction
+                shortcut: KeyboardShortcut(.return, modifiers: .command)
             ) {
                 prepareManualClean()
             }

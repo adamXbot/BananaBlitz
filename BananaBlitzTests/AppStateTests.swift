@@ -137,13 +137,28 @@ final class AppStateTests: XCTestCase {
         state.setDefaultTargets(for: .strong)
         state.totalBytesReclaimed = 12_345
         state.hasCompletedOnboarding = true
+        state.selectedLevel = .paranoid
+        state.scheduleInterval = .oneHour
+        state.notificationStyle = .detailed
+        state.isPaused = true
+        state.allowAggressiveScheduledClean = true
+        state.globalStrategy = .replaceWithFile
+        state.lastManualCleanOutcome = ManualCleanOutcome(results: [])
 
         state.resetAll()
 
         XCTAssertFalse(state.hasCompletedOnboarding)
         XCTAssertTrue(state.enabledTargetIDs.isEmpty)
+        XCTAssertTrue(state.targetStrategies.isEmpty)
         XCTAssertEqual(state.totalBytesReclaimed, 0)
         XCTAssertNil(state.lastCleanDate)
+        XCTAssertNil(state.lastManualCleanOutcome)
+        XCTAssertEqual(state.selectedLevel, .strong)
+        XCTAssertEqual(state.scheduleInterval, .fourHours)
+        XCTAssertEqual(state.notificationStyle, .summary)
+        XCTAssertFalse(state.isPaused)
+        XCTAssertFalse(state.allowAggressiveScheduledClean)
+        XCTAssertEqual(state.globalStrategy, .wipeContents)
     }
 
     func test_load_preservesUnreadableStateInsteadOfDestroyingIt() throws {

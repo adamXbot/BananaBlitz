@@ -164,6 +164,7 @@ struct DataPane: View {
                     openWindow(id: "onboarding")
                 }
             }
+            .disabled(appState.isCurrentlyCleaning)
         }
     }
 

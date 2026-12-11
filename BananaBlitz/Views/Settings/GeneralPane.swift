@@ -30,8 +30,8 @@ struct GeneralPane: View {
             .accessibilityIdentifier(AccessibilityID.Settings.menuBarStatus)
             Toggle(isOn: $appState.enableKeyboardShortcut) {
                 SurfaceInfoLabel(
-                    "Open with ⌘⌃B from anywhere",
-                    info: "A global shortcut that opens the menu bar item from any app. Off by default."
+                    "Open menu bar item with ⌘⌃B",
+                    info: "Enables the ⌘⌃B keyboard shortcut to open the menu bar popover while BananaBlitz is active. Off by default."
                 )
             }
             .accessibilityIdentifier(AccessibilityID.Settings.keyboardShortcut)

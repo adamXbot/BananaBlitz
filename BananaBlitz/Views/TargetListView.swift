@@ -134,6 +134,7 @@ struct TargetListView: View {
 
     /// Refresh the cached size, lock state and presence for a single target.
     private func verify(_ target: PrivacyTarget) {
+        guard !appState.isCurrentlyCleaning else { return }
         Task.detached(priority: .userInitiated) {
             await refreshCaches(for: target)
         }
@@ -142,6 +143,7 @@ struct TargetListView: View {
     /// Explicitly remove a BananaBlitz lock. This is the only in-app way to
     /// unlock — no cleaning strategy removes a lock as a side effect.
     private func unlock(_ target: PrivacyTarget) {
+        guard !appState.isCurrentlyCleaning else { return }
         Task.detached(priority: .userInitiated) {
             do {
                 try PrivacyCleaner.shared.unlock(target: target)

@@ -370,7 +370,10 @@ final class AppState {
     }
 
     func strategyFor(_ target: PrivacyTarget) -> CleaningStrategy {
-        targetStrategies[target.id] ?? target.defaultStrategy
+        if let saved = targetStrategies[target.id], target.supportedStrategies.contains(saved) {
+            return saved
+        }
+        return target.defaultStrategy
     }
 
     func setStrategy(_ strategy: CleaningStrategy, for target: PrivacyTarget) {
@@ -498,6 +501,16 @@ final class AppState {
     /// against. Stays set for the lifetime of this instance; a relaunch
     /// re-attempts the load.
     @ObservationIgnored private var persistenceDisabled = false
+
+    /// True when `state.json` existed on disk and decoded cleanly. Lets launch
+    /// bootstrap distinguish an intentional empty target selection (saved in
+    /// `state.json`) from a fresh/migrated install with no `state.json` yet.
+    @ObservationIgnored private(set) var didLoadPersistedState = false
+
+    /// True when `state.json` existed on disk but could not be read or decoded.
+    /// Launch bootstrap pauses the schedule in this case so corrupted state
+    /// never triggers unattended cleans on fallback defaults.
+    @ObservationIgnored private(set) var didFailToLoadPersistedState = false
 
     /// Coerce `UserDefaults` values (including string-typed launch args and
     /// `defaults write` values) while returning `fallback` for missing or
@@ -647,6 +660,7 @@ final class AppState {
             // read, so block saving rather than let the next write clobber it.
             AppLog.state.error("Could not read state file: \(error.localizedDescription, privacy: .public)")
             persistenceDisabled = true
+            didFailToLoadPersistedState = true
             return
         }
 
@@ -657,8 +671,10 @@ final class AppState {
             cleaningHistory     = persisted.cleaningHistory
             lastCleanDate       = persisted.lastCleanDate
             totalBytesReclaimed = persisted.totalBytesReclaimed
+            didLoadPersistedState = true
         } catch {
             AppLog.state.error("Failed to decode persisted state: \(error.localizedDescription, privacy: .public)")
+            didFailToLoadPersistedState = true
             // The file exists but won't decode (corruption, or a schema we no
             // longer understand). Preserve it before the next save can
             // overwrite `url` with empty defaults — otherwise one bad byte
@@ -696,10 +712,16 @@ final class AppState {
         }
     }
 
-    /// Clear all user-visible state and persisted data. Caller is responsible
-    /// for stopping the scheduler.
+    /// Clear all user-visible state, schedule/safety preferences, and persisted
+    /// data. Caller is responsible for stopping the scheduler.
     func resetAll() {
         hasCompletedOnboarding = false
+        selectedLevelRaw = CleaningLevel.strong.rawValue
+        scheduleIntervalRaw = ScheduleInterval.fourHours.rawValue
+        notificationStyleRaw = NotificationStyle.summary.rawValue
+        isPaused = false
+        globalStrategyRaw = CleaningStrategy.wipeContents.rawValue
+        allowAggressiveScheduledClean = false
         enabledTargetIDs.removeAll()
         targetStrategies.removeAll()
         cleaningHistory.removeAll()
