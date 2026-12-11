@@ -41,9 +41,9 @@ Settings ▸ General says, under the picker, whether macOS has notifications tur
 
 Expand the target in Settings ▸ Targets and click **Unlock**, or run the recovery script. See [Recovery](06-recovery.md).
 
-## Check for Updates does nothing
+## Check for Updates reports an error or is disabled
 
-In-app updates use Sparkle but are dormant until a release feed and signing key are published with the app. Until then **Check for Updates…** and **Check Now** have nothing to check, and *Last checked* stays at *Never*. New versions are announced on the project's releases page, linked from the Updates tab and from About.
+In-app updates use Sparkle against the signed release feed. Unsigned local development builds disable Sparkle checks by design; signed releases check the feed when you click **Check Now** (or on your chosen interval once automatic checks are enabled in Settings ▸ Updates). If a check fails due to a network error or firewall, you can always download the latest release directly from the releases page linked in Updates and About.
 
 ## Reporting a problem
 

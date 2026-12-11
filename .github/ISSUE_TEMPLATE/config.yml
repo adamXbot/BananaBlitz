@@ -10,8 +10,8 @@ contact_links:
     about: For open-ended questions, ideas, or "is this expected?" — use Discussions instead of an issue.
 
   - name: Security disclosure
-    url: mailto:security@adamxbot.dev?subject=BananaBlitz%20security%20disclosure
-    about: Found a vulnerability? Please don't open a public issue. Email security@adamxbot.dev — we aim to respond within 72 hours.
+    url: https://github.com/adamXbot/BananaBlitz/security/advisories/new
+    about: Found a vulnerability? Please don't open a public issue. Submit a private security advisory — we aim to respond within 72 hours.
 
   - name: Accessibility feedback
     url: https://github.com/adamxbot/BananaBlitz/issues/new?template=bug_report.yml&labels=bug,needs-triage,a11y&title=%5BA11y%5D%3A+
