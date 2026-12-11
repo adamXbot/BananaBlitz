@@ -232,4 +232,36 @@ final class FileSystemGuardTests: XCTestCase {
             .filter { $0.contains(".bananablitz-bak-") }
         XCTAssertEqual(leftovers, [], "no backup for a path that never existed")
     }
+
+    /// Regression: if `unbrick.sh` restored a directory while the app kept a
+    /// stale lock cache, clicking Unlock must NOT delete the live directory.
+    func test_unlockTarget_doesNotDeleteUnlockedLiveDirectory() throws {
+        let testGuard = FileSystemGuard(libraryRoot: sandbox.path)
+        let dir = sandbox.appendingPathComponent("restored")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let sentinel = dir.appendingPathComponent("live-data.bin")
+        try Data("important".utf8).write(to: sentinel)
+        let target = makeTarget(path: dir.path)
+
+        try testGuard.unlockTarget(target)
+
+        var isDir: ObjCBool = false
+        XCTAssertTrue(fm.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue)
+        XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "important",
+                       "unlockTarget must leave an unlocked live directory untouched")
+    }
+
+    func test_sweepOrphanedBackups_removesLeftoverSiblingBackups() throws {
+        let testGuard = FileSystemGuard(libraryRoot: sandbox.path)
+        let dir = sandbox.appendingPathComponent("biome")
+        let orphan = sandbox.appendingPathComponent("biome.bananablitz-bak-12345")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: orphan, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: orphan.appendingPathComponent("old.bin"))
+
+        testGuard.sweepOrphanedBackups(forPath: dir.path)
+
+        XCTAssertFalse(fm.fileExists(atPath: orphan.path), "orphaned backup sibling should be swept")
+        XCTAssertTrue(fm.fileExists(atPath: dir.path), "live target directory must remain intact")
+    }
 }

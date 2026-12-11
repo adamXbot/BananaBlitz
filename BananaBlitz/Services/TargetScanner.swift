@@ -99,14 +99,20 @@ final class TargetScanner {
 
     /// Single-pass inspection of a target: existence, lock flag, total byte size,
     /// and item count without walking the directory tree more than once.
+    /// Uses `lstat` so a symlinked target path is never followed out of `~/Library`.
     func stats(for target: PrivacyTarget, fileManager: FileManager = .default) -> TargetStats {
         let path = target.resolvedPath
         var st = stat()
-        guard stat(path, &st) == 0 else {
+        guard lstat(path, &st) == 0 else {
             return .missing
         }
 
-        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return TargetStats(size: 0, itemCount: 0, exists: true, isLocked: false)
+        }
+
+        let isDir = fileType == S_IFDIR
         let isImmutable = (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
 
         if target.isSpecificFile || !isDir {
@@ -123,10 +129,10 @@ final class TargetScanner {
         stats(for: target, fileManager: fileManager).size
     }
 
-    /// Check if a target path exists on disk.
+    /// Check if a target path exists on disk (without following symlinks).
     func targetExists(_ target: PrivacyTarget) -> Bool {
         var st = stat()
-        return stat(target.resolvedPath, &st) == 0
+        return lstat(target.resolvedPath, &st) == 0
     }
 
     /// Check if a target is currently locked (replaced with immutable file).

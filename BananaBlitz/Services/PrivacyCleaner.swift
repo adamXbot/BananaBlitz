@@ -100,8 +100,15 @@ final class PrivacyCleaner: CleaningEngine {
 
             // Fast-path no-ops before measuring `startSize`: locked or absent
             // targets under non-locking strategies need zero directory walks.
+            // For specific-file `.deleteDatabases`, still proceed if WAL/SHM
+            // sidecars exist even when the main `.db` file is gone.
             if strategy != .replaceWithFile {
-                if !activeFM.fileExists(atPath: path) {
+                let hasMainPath = activeFM.fileExists(atPath: path)
+                let hasSidecars = strategy == .deleteDatabases
+                    && target.isSpecificFile
+                    && CleaningStrategy.databaseSidecarPaths(for: path).contains { activeFM.fileExists(atPath: $0) }
+
+                if !hasMainPath && !hasSidecars {
                     return DetailedCleaningResult(
                         result: CleaningResult(
                             targetID: target.id,
@@ -112,7 +119,7 @@ final class PrivacyCleaner: CleaningEngine {
                         postCleanState: TargetPostCleanState(size: 0, isLocked: false, exists: false)
                     )
                 }
-                if guardService.isLocked(target) {
+                if hasMainPath && guardService.isLocked(target) {
                     log.info("Skipped \(target.id, privacy: .public): \(Self.lockedSkipNote, privacy: .public)")
                     return DetailedCleaningResult(
                         result: CleaningResult(
@@ -127,7 +134,7 @@ final class PrivacyCleaner: CleaningEngine {
                 }
             }
 
-            startSize = TargetScanner.shared.stats(for: target, fileManager: activeFM).size
+            startSize = measuredSize(for: target, strategy: strategy, fileManager: activeFM)
 
             var note: String?
             switch strategy {
@@ -140,7 +147,8 @@ final class PrivacyCleaner: CleaningEngine {
             }
 
             let afterStats = TargetScanner.shared.stats(for: target, fileManager: activeFM)
-            let reclaimed = max(0, startSize - afterStats.size)
+            let afterMeasured = afterStats.size + sidecarSize(for: target, strategy: strategy, fileManager: activeFM)
+            let reclaimed = max(0, startSize - afterMeasured)
             if let note {
                 log.info("Skipped \(target.id, privacy: .public): \(note, privacy: .public)")
             } else {
@@ -163,7 +171,8 @@ final class PrivacyCleaner: CleaningEngine {
             // Report whatever was actually removed before the failure, so a
             // wipe that got halfway is not recorded as "nothing happened".
             let afterStats = TargetScanner.shared.stats(for: target, fileManager: activeFM)
-            let reclaimed = startSize > 0 ? max(0, startSize - afterStats.size) : 0
+            let afterMeasured = afterStats.size + sidecarSize(for: target, strategy: strategy, fileManager: activeFM)
+            let reclaimed = startSize > 0 ? max(0, startSize - afterMeasured) : 0
             log.error("Cleaning \(target.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             let result = CleaningResult(
                 targetID: target.id,
@@ -250,21 +259,35 @@ final class PrivacyCleaner: CleaningEngine {
 
         let contents = try fm.contentsOfDirectory(atPath: path)
         let prefix = path.hasSuffix("/") ? path : path + "/"
+        var failures: [(item: String, error: Error)] = []
+
         for item in contents {
-            try autoreleasepool {
+            autoreleasepool {
                 let itemPath = prefix + item
                 // `removeItem` only removes the link itself for symlinks, but
                 // log the case so suspicious filesystem layouts are visible.
                 if PathSafety.isSymbolicLink(at: itemPath) {
                     log.debug("Removing symlink (not following): \(itemPath, privacy: .public)")
                 }
-                try fm.removeItem(atPath: itemPath)
+                do {
+                    try fm.removeItem(atPath: itemPath)
+                } catch {
+                    failures.append((item: item, error: error))
+                }
             }
+        }
+        if let first = failures.first {
+            throw BananaBlitzError.partialCleanFailed(
+                failedCount: failures.count,
+                firstItem: first.item,
+                underlying: first.error.localizedDescription
+            )
         }
         return nil
     }
 
-    /// Delete only database files (see `CleaningStrategy.databaseExtensions`).
+    /// Delete only database files and their SQLite WAL/SHM/journal sidecars
+    /// (see `CleaningStrategy.isDatabaseFileName`).
     ///
     /// Returns a note when the target was deliberately left alone.
     private func deleteDatabases(
@@ -272,19 +295,40 @@ final class PrivacyCleaner: CleaningEngine {
         validatedPath path: String,
         fileManager fm: FileManager
     ) throws -> String? {
-        let dbExtensions = CleaningStrategy.databaseExtensions
-
-        guard fm.fileExists(atPath: path) else { return nil }
-
-        if guardService.isLocked(target) { return Self.lockedSkipNote }
+        if fm.fileExists(atPath: path), guardService.isLocked(target) {
+            return Self.lockedSkipNote
+        }
 
         if target.isSpecificFile {
-            let ext = (path as NSString).pathExtension.lowercased()
-            if dbExtensions.contains(ext) {
-                try fm.removeItem(atPath: path)
+            let fileName = (path as NSString).lastPathComponent
+            guard CleaningStrategy.isDatabaseFileName(fileName) else { return nil }
+
+            let candidates = [path] + CleaningStrategy.databaseSidecarPaths(for: path)
+            var failures: [(item: String, error: Error)] = []
+            for candidate in candidates {
+                guard fm.fileExists(atPath: candidate) else { continue }
+                if PathSafety.isSymbolicLink(at: candidate) {
+                    log.debug("Skipping database-looking symlink: \(candidate, privacy: .public)")
+                    continue
+                }
+                do {
+                    try PathSafety.assertInsideStandardisedLibrary(candidate, standardisedLibrary: standardisedLibraryRoot)
+                    try fm.removeItem(atPath: candidate)
+                } catch {
+                    failures.append((item: (candidate as NSString).lastPathComponent, error: error))
+                }
+            }
+            if let first = failures.first {
+                throw BananaBlitzError.partialCleanFailed(
+                    failedCount: failures.count,
+                    firstItem: first.item,
+                    underlying: first.error.localizedDescription
+                )
             }
             return nil
         }
+
+        guard fm.fileExists(atPath: path) else { return nil }
 
         let root = URL(fileURLWithPath: path, isDirectory: true)
         guard let enumerator = fm.enumerator(
@@ -295,9 +339,10 @@ final class PrivacyCleaner: CleaningEngine {
 
         let keySet = Self.databaseKeySet
         let stdLib = standardisedLibraryRoot
+        var failures: [(item: String, error: Error)] = []
 
         while true {
-            let hasMore = try autoreleasepool { () -> Bool in
+            let hasMore = autoreleasepool { () -> Bool in
                 guard let fileURL = enumerator.nextObject() as? URL else {
                     return false
                 }
@@ -308,15 +353,53 @@ final class PrivacyCleaner: CleaningEngine {
                 }
                 guard values?.isRegularFile == true else { return true }
 
-                let ext = fileURL.pathExtension.lowercased()
-                if dbExtensions.contains(ext) {
-                    try PathSafety.assertInsideStandardisedLibrary(fileURL.path, standardisedLibrary: stdLib)
-                    try fm.removeItem(at: fileURL)
+                if CleaningStrategy.isDatabaseFileName(fileURL.lastPathComponent) {
+                    do {
+                        try PathSafety.assertInsideStandardisedLibrary(fileURL.path, standardisedLibrary: stdLib)
+                        try fm.removeItem(at: fileURL)
+                    } catch {
+                        failures.append((item: fileURL.lastPathComponent, error: error))
+                    }
                 }
                 return true
             }
             if !hasMore { break }
         }
+        if let first = failures.first {
+            throw BananaBlitzError.partialCleanFailed(
+                failedCount: failures.count,
+                firstItem: first.item,
+                underlying: first.error.localizedDescription
+            )
+        }
         return nil
+    }
+
+    /// Measure bytes for a target, including SQLite WAL/SHM/journal sidecars
+    /// when cleaning a specific-file database target.
+    private func measuredSize(
+        for target: PrivacyTarget,
+        strategy: CleaningStrategy,
+        fileManager fm: FileManager
+    ) -> Int64 {
+        TargetScanner.shared.stats(for: target, fileManager: fm).size
+            + sidecarSize(for: target, strategy: strategy, fileManager: fm)
+    }
+
+    private func sidecarSize(
+        for target: PrivacyTarget,
+        strategy: CleaningStrategy,
+        fileManager fm: FileManager
+    ) -> Int64 {
+        guard strategy == .deleteDatabases && target.isSpecificFile else { return 0 }
+        var total: Int64 = 0
+        let path = target.resolvedPath
+        for sidecar in CleaningStrategy.databaseSidecarPaths(for: path) {
+            guard !PathSafety.isSymbolicLink(at: sidecar),
+                  let attrs = try? fm.attributesOfItem(atPath: sidecar),
+                  let size = attrs[.size] as? Int64 else { continue }
+            total += size
+        }
+        return total
     }
 }

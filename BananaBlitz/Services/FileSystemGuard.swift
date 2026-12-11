@@ -58,6 +58,9 @@ final class FileSystemGuard {
 
     /// Lock a target whose path has already passed `PathSafety.validateTargetPath`.
     func lockValidatedTarget(_ target: PrivacyTarget, path: String) throws {
+        // Best-effort cleanup of any orphaned backup left by an earlier interrupted lock.
+        sweepOrphanedBackups(forPath: path)
+
         // Nothing here yet — no data to protect, so create the lock directly.
         // Still clean up a stray stub if flag-setting fails, so a failure never
         // leaves a bogus non-immutable file occupying the path.
@@ -133,11 +136,19 @@ final class FileSystemGuard {
     }
 
     /// Remove the immutable flag, delete the lock file, and recreate the directory.
+    ///
+    /// Re-verifies `isLocked(target)` on disk before touching anything so a
+    /// stale UI cache (e.g. after running `unbrick.sh` in Terminal) can never
+    /// delete a live, repopulated directory.
     func unlockTarget(_ target: PrivacyTarget) throws {
         let path = target.resolvedPath
         try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
 
         if fileManager.fileExists(atPath: path) {
+            guard isLocked(target) else {
+                log.info("Unlock skipped for \(target.id, privacy: .public): path is not locked")
+                return
+            }
             try setImmutableFlag(at: path, immutable: false)
             try fileManager.removeItem(atPath: path)
         }
@@ -149,6 +160,32 @@ final class FileSystemGuard {
                 withIntermediateDirectories: true,
                 attributes: nil
             )
+        }
+    }
+
+    /// Sweep orphaned `<target>.bananablitz-bak-*` siblings left behind if a
+    /// previous lock operation was interrupted (e.g. quit/crash mid-delete).
+    func sweepOrphanedBackups(forPath path: String) {
+        let parent = (path as NSString).deletingLastPathComponent
+        let backupPrefix = (path as NSString).lastPathComponent + ".bananablitz-bak-"
+        guard let siblings = try? fileManager.contentsOfDirectory(atPath: parent) else { return }
+        for name in siblings where name.hasPrefix(backupPrefix) {
+            let siblingPath = (parent as NSString).appendingPathComponent(name)
+            do {
+                try PathSafety.assertInsideLibrary(siblingPath, libraryRoot: libraryRoot)
+                try fileManager.removeItem(atPath: siblingPath)
+                log.info("Removed orphaned lock backup: \(name, privacy: .public)")
+            } catch {
+                log.error("Could not remove orphaned lock backup \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Sweep orphaned lock backups across all registered targets. Safe to run off-main at launch.
+    static func sweepAllOrphanedBackups(libraryRoot: String = PathSafety.defaultLibraryRoot) {
+        let guardService = FileSystemGuard(libraryRoot: libraryRoot)
+        for target in PrivacyTarget.allTargets {
+            guardService.sweepOrphanedBackups(forPath: target.resolvedPath)
         }
     }
 
@@ -210,6 +247,7 @@ enum BananaBlitzError: LocalizedError {
     case refusedOutsideLibrary(String)
     case refusedSymlink(String)
     case lockRollbackFailed(path: String, backupPath: String, underlying: String)
+    case partialCleanFailed(failedCount: Int, firstItem: String, underlying: String)
 
     var errorDescription: String? {
         switch self {
@@ -223,6 +261,9 @@ enum BananaBlitzError: LocalizedError {
             return "Refusing to operate on symlink at \(path)"
         case .lockRollbackFailed(let path, let backupPath, let underlying):
             return "Locking \(path) failed (\(underlying)) and the original could not be restored automatically. Your data is preserved at \(backupPath)."
+        case .partialCleanFailed(let failedCount, let firstItem, let underlying):
+            let extra = failedCount > 1 ? " (+\(failedCount - 1) more)" : ""
+            return "Could not remove \(firstItem)\(extra): \(underlying)"
         }
     }
 }

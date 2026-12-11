@@ -281,4 +281,56 @@ final class PrivacyCleanerTests: XCTestCase {
         XCTAssertFalse(PathSafety.isSymbolicLink(at: regular.path))
         XCTAssertFalse(PathSafety.isSymbolicLink(at: sandbox.appendingPathComponent("missing").path))
     }
+
+    func test_deleteDatabases_removesSqliteSidecarsForDirectoryAndFileTargets() throws {
+        // Directory target: `.db-wal`, `.db-shm`, `.db-journal` must be removed while non-db stays.
+        let dir = sandbox.appendingPathComponent("wal-dir")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try writeFile("knowledgeC.db", in: dir, contents: "1111")
+        _ = try writeFile("knowledgeC.db-wal", in: dir, contents: "22222")
+        _ = try writeFile("knowledgeC.db-shm", in: dir, contents: "333")
+        _ = try writeFile("knowledgeC.db-journal", in: dir, contents: "44")
+        _ = try writeFile("notes.txt", in: dir, contents: "keep")
+        _ = try writeFile("notes.txt-wal", in: dir, contents: "keep-not-db")
+
+        let dirResult = cleaner.clean(target: makeTarget(path: dir.path), strategy: .deleteDatabases)
+        XCTAssertTrue(dirResult.success)
+        XCTAssertEqual(dirResult.bytesReclaimed, 14)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: dir.path)), ["notes.txt", "notes.txt-wal"])
+
+        // Specific-file target (e.g. AutocorrectionRejections.db): sidecars removed too.
+        let fileDir = sandbox.appendingPathComponent("wal-file")
+        try fm.createDirectory(at: fileDir, withIntermediateDirectories: true)
+        let dbFile = try writeFile("AutocorrectionRejections.db", in: fileDir, contents: "aaaa")
+        let walFile = try writeFile("AutocorrectionRejections.db-wal", in: fileDir, contents: "bbbbbb")
+        let shmFile = try writeFile("AutocorrectionRejections.db-shm", in: fileDir, contents: "cc")
+
+        let fileResult = cleaner.clean(
+            target: makeTarget(path: dbFile.path, strategies: [.deleteDatabases], defaultStrategy: .deleteDatabases, isFile: true),
+            strategy: .deleteDatabases
+        )
+        XCTAssertTrue(fileResult.success)
+        XCTAssertEqual(fileResult.bytesReclaimed, 12)
+        XCTAssertFalse(fm.fileExists(atPath: dbFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: walFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: shmFile.path))
+    }
+
+    func test_wipeContents_continuesPastUndeletableChildAndReportsPartialFailure() throws {
+        let dir = sandbox.appendingPathComponent("partial-wipe")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockedChild = try writeFile("00-locked.bin", in: dir, contents: "locked")
+        _ = try writeFile("01-removable.bin", in: dir, contents: String(repeating: "a", count: 80))
+        _ = try writeFile("02-removable.bin", in: dir, contents: String(repeating: "b", count: 40))
+
+        // Make one child immutable so `removeItem` fails on it while siblings stay removable.
+        try fm.setAttributes([.immutable: true], ofItemAtPath: lockedChild.path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: lockedChild.path) }
+
+        let result = cleaner.clean(target: makeTarget(path: dir.path), strategy: .wipeContents)
+
+        XCTAssertFalse(result.success, "undeletable child must be reported as a failure")
+        XCTAssertEqual(result.bytesReclaimed, 120, "all removable siblings must still be deleted and counted")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.path), ["00-locked.bin"])
+    }
 }
