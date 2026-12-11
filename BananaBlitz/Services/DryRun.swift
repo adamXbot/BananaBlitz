@@ -19,9 +19,32 @@ struct DryRunReport: Identifiable, Codable, Hashable {
 /// the data and the surface as one value sidesteps a macOS SwiftUI race in
 /// which `.sheet(isPresented:)` builds its content before a separately-stored
 /// `@State` array has propagated, so the sheet opened with an empty list.
+///
+/// Carries `launchToken` so macOS window restoration after a crash or relaunch
+/// can never re-present a stale confirmation from a previous process, and
+/// `jobs` so confirming executes the exact plan the user reviewed.
 struct DryRunPresentation: Identifiable, Codable, Hashable {
+    static let currentLaunchToken = UUID()
+
     var id = UUID()
     let reports: [DryRunReport]
+    var launchToken: UUID = DryRunPresentation.currentLaunchToken
+
+    var isFromCurrentLaunch: Bool {
+        launchToken == Self.currentLaunchToken
+    }
+
+    /// The exact `(target, strategy)` jobs shown in the confirmation sheet.
+    var jobs: [CleaningJob] {
+        reports.map { CleaningJob(target: $0.target, strategy: $0.strategy) }
+    }
+
+    /// The subset of reviewed jobs whose targets are still enabled, keeping
+    /// each target's reviewed strategy (so a target unchecked while the window
+    /// was open is dropped, and a concurrent strategy change cannot escalate).
+    func jobs(enabledTargetIDs: Set<String>) -> [CleaningJob] {
+        jobs.filter { enabledTargetIDs.contains($0.target.id) }
+    }
 }
 
 enum DryRun {
@@ -75,7 +98,6 @@ enum DryRun {
     ) -> DryRunReport {
         let target = job.target
         let path = target.resolvedPath
-        let dbExtensions = CleaningStrategy.databaseExtensions
 
         do {
             try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
@@ -127,13 +149,18 @@ enum DryRun {
             var bytes: Int64 = 0
             var count = 0
             if target.isSpecificFile {
-                let ext = (path as NSString).pathExtension.lowercased()
-                if dbExtensions.contains(ext), fm.fileExists(atPath: path) {
-                    if let attrs = try? fm.attributesOfItem(atPath: path),
-                       let size = attrs[.size] as? Int64 {
-                        bytes = size
+                let fileName = (path as NSString).lastPathComponent
+                if CleaningStrategy.isDatabaseFileName(fileName) {
+                    let candidates = [path] + CleaningStrategy.databaseSidecarPaths(for: path)
+                    for candidate in candidates {
+                        guard !PathSafety.isSymbolicLink(at: candidate),
+                              fm.fileExists(atPath: candidate) else { continue }
+                        if let attrs = try? fm.attributesOfItem(atPath: candidate),
+                           let size = attrs[.size] as? Int64 {
+                            bytes += size
+                        }
+                        count += 1
                     }
-                    count = 1
                 }
             } else if let enumerator = fm.enumerator(
                 at: URL(fileURLWithPath: path, isDirectory: true),
@@ -150,8 +177,7 @@ enum DryRun {
                         guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
                             return true
                         }
-                        let ext = fileURL.pathExtension.lowercased()
-                        guard dbExtensions.contains(ext) else { return true }
+                        guard CleaningStrategy.isDatabaseFileName(fileURL.lastPathComponent) else { return true }
                         if let size = values?.fileSize {
                             bytes += Int64(size)
                         }

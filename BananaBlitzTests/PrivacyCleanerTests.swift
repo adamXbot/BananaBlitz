@@ -281,4 +281,106 @@ final class PrivacyCleanerTests: XCTestCase {
         XCTAssertFalse(PathSafety.isSymbolicLink(at: regular.path))
         XCTAssertFalse(PathSafety.isSymbolicLink(at: sandbox.appendingPathComponent("missing").path))
     }
+
+    func test_deleteDatabases_removesSqliteSidecarsForDirectoryAndFileTargets() throws {
+        // Directory target: `.db-wal`, `.db-shm`, `.db-journal` must be removed while non-db stays.
+        let dir = sandbox.appendingPathComponent("wal-dir")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try writeFile("knowledgeC.db", in: dir, contents: "1111")
+        _ = try writeFile("knowledgeC.db-wal", in: dir, contents: "22222")
+        _ = try writeFile("knowledgeC.db-shm", in: dir, contents: "333")
+        _ = try writeFile("knowledgeC.db-journal", in: dir, contents: "44")
+        _ = try writeFile("notes.txt", in: dir, contents: "keep")
+        _ = try writeFile("notes.txt-wal", in: dir, contents: "keep-not-db")
+
+        let dirResult = cleaner.clean(target: makeTarget(path: dir.path), strategy: .deleteDatabases)
+        XCTAssertTrue(dirResult.success)
+        XCTAssertEqual(dirResult.bytesReclaimed, 14)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: dir.path)), ["notes.txt", "notes.txt-wal"])
+
+        // Specific-file target (e.g. AutocorrectionRejections.db): sidecars removed too.
+        let fileDir = sandbox.appendingPathComponent("wal-file")
+        try fm.createDirectory(at: fileDir, withIntermediateDirectories: true)
+        let dbFile = try writeFile("AutocorrectionRejections.db", in: fileDir, contents: "aaaa")
+        let walFile = try writeFile("AutocorrectionRejections.db-wal", in: fileDir, contents: "bbbbbb")
+        let shmFile = try writeFile("AutocorrectionRejections.db-shm", in: fileDir, contents: "cc")
+
+        let fileResult = cleaner.clean(
+            target: makeTarget(path: dbFile.path, strategies: [.deleteDatabases], defaultStrategy: .deleteDatabases, isFile: true),
+            strategy: .deleteDatabases
+        )
+        XCTAssertTrue(fileResult.success)
+        XCTAssertEqual(fileResult.bytesReclaimed, 12)
+        XCTAssertFalse(fm.fileExists(atPath: dbFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: walFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: shmFile.path))
+    }
+
+    func test_wipeContents_continuesPastUndeletableChildAndReportsPartialFailure() throws {
+        let dir = sandbox.appendingPathComponent("partial-wipe")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockedChild = try writeFile("00-locked.bin", in: dir, contents: "locked")
+        _ = try writeFile("01-removable.bin", in: dir, contents: String(repeating: "a", count: 80))
+        _ = try writeFile("02-removable.bin", in: dir, contents: String(repeating: "b", count: 40))
+
+        // Make one child immutable so `removeItem` fails on it while siblings stay removable.
+        try fm.setAttributes([.immutable: true], ofItemAtPath: lockedChild.path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: lockedChild.path) }
+
+        let result = cleaner.clean(target: makeTarget(path: dir.path), strategy: .wipeContents)
+
+        XCTAssertFalse(result.success, "undeletable child must be reported as a failure")
+        XCTAssertEqual(result.bytesReclaimed, 120, "all removable siblings must still be deleted and counted")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.path), ["00-locked.bin"])
+    }
+
+    func test_deleteDatabases_removesOrphanedSidecarsWhenMainDbMissing() throws {
+        let fileDir = sandbox.appendingPathComponent("sidecars-only")
+        try fm.createDirectory(at: fileDir, withIntermediateDirectories: true)
+        let dbPath = fileDir.appendingPathComponent("AutocorrectionRejections.db").path
+        let walFile = try writeFile("AutocorrectionRejections.db-wal", in: fileDir, contents: "123456")
+        let shmFile = try writeFile("AutocorrectionRejections.db-shm", in: fileDir, contents: "789")
+
+        let target = makeTarget(path: dbPath, strategies: [.deleteDatabases], defaultStrategy: .deleteDatabases, isFile: true)
+        // TargetScanner must also see the sidecar bytes when the main .db is absent.
+        let beforeStats = TargetScanner.shared.stats(for: target)
+        XCTAssertTrue(beforeStats.exists)
+        XCTAssertEqual(beforeStats.size, 9)
+        XCTAssertEqual(beforeStats.itemCount, 2)
+
+        let result = cleaner.clean(target: target, strategy: .deleteDatabases)
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.bytesReclaimed, 9)
+        XCTAssertFalse(fm.fileExists(atPath: walFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: shmFile.path))
+    }
+
+    func test_targetScanner_lstatDoesNotFollowSymlinkedTargetDirectory() throws {
+        let outside = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("bananablitz-scan-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: outside) }
+        _ = try writeFile("secret.bin", in: outside, contents: String(repeating: "z", count: 512))
+
+        let link = sandbox.appendingPathComponent("symlink-target")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: outside.path)
+
+        let stats = TargetScanner.shared.stats(for: makeTarget(path: link.path))
+        XCTAssertTrue(stats.exists)
+        XCTAssertEqual(stats.size, 0, "lstat must not follow a symlinked target directory")
+        XCTAssertEqual(stats.itemCount, 0)
+        XCTAssertFalse(stats.isLocked)
+    }
+
+    func test_isNoSuchFileError_recognisesCocoaAndPosixENOENT() {
+        let cocoaNoFile = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError)
+        let posixEnoent = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))
+        let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [NSUnderlyingErrorKey: posixEnoent])
+        let permissionDenied = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+
+        XCTAssertTrue(PrivacyCleaner.isNoSuchFileError(cocoaNoFile))
+        XCTAssertTrue(PrivacyCleaner.isNoSuchFileError(posixEnoent))
+        XCTAssertTrue(PrivacyCleaner.isNoSuchFileError(wrapped))
+        XCTAssertFalse(PrivacyCleaner.isNoSuchFileError(permissionDenied))
+    }
 }

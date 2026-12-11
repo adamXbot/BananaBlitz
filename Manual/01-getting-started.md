@@ -34,7 +34,7 @@ BananaBlitz lives in the menu bar with no Dock icon. Click the banana to open th
 - A row per level shows how many of its targets are enabled and their size on disk.
 - The footer has a gear that opens Settings (⌘,) and **Quit BananaBlitz** (⌘Q).
 
-The banana carries a small badge when something needs attention: orange until setup is finished, blue during a clean, grey while the schedule is paused and green while it is armed. Turn the badge off, change the glyph, or enable the global shortcut ⌘⌃B in Settings ▸ General. See [Settings](07-settings.md).
+The banana carries a small badge when something needs attention: orange until setup is finished, blue during a clean, grey while the schedule is paused and green while it is armed. Turn the badge off, change the glyph, or enable the ⌘⌃B menu bar shortcut (when BananaBlitz is active) in Settings ▸ General. See [Settings](07-settings.md).
 
 ## Windows and the Dock
 

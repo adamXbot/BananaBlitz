@@ -137,13 +137,28 @@ final class AppStateTests: XCTestCase {
         state.setDefaultTargets(for: .strong)
         state.totalBytesReclaimed = 12_345
         state.hasCompletedOnboarding = true
+        state.selectedLevel = .paranoid
+        state.scheduleInterval = .oneHour
+        state.notificationStyle = .detailed
+        state.isPaused = true
+        state.allowAggressiveScheduledClean = true
+        state.globalStrategy = .replaceWithFile
+        state.lastManualCleanOutcome = ManualCleanOutcome(results: [])
 
         state.resetAll()
 
         XCTAssertFalse(state.hasCompletedOnboarding)
         XCTAssertTrue(state.enabledTargetIDs.isEmpty)
+        XCTAssertTrue(state.targetStrategies.isEmpty)
         XCTAssertEqual(state.totalBytesReclaimed, 0)
         XCTAssertNil(state.lastCleanDate)
+        XCTAssertNil(state.lastManualCleanOutcome)
+        XCTAssertEqual(state.selectedLevel, .strong)
+        XCTAssertEqual(state.scheduleInterval, .fourHours)
+        XCTAssertEqual(state.notificationStyle, .summary)
+        XCTAssertFalse(state.isPaused)
+        XCTAssertFalse(state.allowAggressiveScheduledClean)
+        XCTAssertEqual(state.globalStrategy, .wipeContents)
     }
 
     func test_load_preservesUnreadableStateInsteadOfDestroyingIt() throws {
@@ -370,5 +385,16 @@ final class AppStateTests: XCTestCase {
         let state = AppState(persistenceURL: tempURL, defaults: defaults)
         XCTAssertEqual(state.scheduleInterval, .fourHours, "malformed interval must not silently become .manual (0)")
         XCTAssertTrue(state.showMenuBarStatus, "malformed bool must fall back to its default")
+    }
+
+    func test_strategyFor_fallsBackWhenStoredStrategyIsUnsupported() throws {
+        let keyboard = try XCTUnwrap(PrivacyTarget.allTargets.first { $0.id == "keyboard-profiling" })
+        XCTAssertEqual(keyboard.supportedStrategies, [.deleteDatabases])
+
+        let state = AppState(persistenceURL: tempURL)
+        state.targetStrategies[keyboard.id] = .replaceWithFile
+
+        XCTAssertEqual(state.strategyFor(keyboard), .deleteDatabases,
+                       "unsupported persisted strategy must fall back to target.defaultStrategy")
     }
 }

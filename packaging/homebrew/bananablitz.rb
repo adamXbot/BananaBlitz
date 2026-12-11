@@ -13,8 +13,7 @@ cask "bananablitz" do
   desc "Periodically clean macOS telemetry caches in ~/Library"
   homepage "https://github.com/adamxbot/BananaBlitz"
 
-  # The Sparkle feed is not live yet (SUFeedURL is unset), so track the
-  # GitHub Release instead of the appcast.
+  # Track the latest GitHub Release for cask version bumps.
   livecheck do
     url :url
     strategy :github_latest
