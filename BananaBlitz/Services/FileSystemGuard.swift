@@ -58,9 +58,6 @@ final class FileSystemGuard {
 
     /// Lock a target whose path has already passed `PathSafety.validateTargetPath`.
     func lockValidatedTarget(_ target: PrivacyTarget, path: String) throws {
-        // Best-effort cleanup of any orphaned backup left by an earlier interrupted lock.
-        sweepOrphanedBackups(forPath: path)
-
         // Nothing here yet — no data to protect, so create the lock directly.
         // Still clean up a stray stub if flag-setting fails, so a failure never
         // leaves a bogus non-immutable file occupying the path.
@@ -71,6 +68,7 @@ final class FileSystemGuard {
                 try? fileManager.removeItem(atPath: path)
                 throw error
             }
+            sweepOrphanedBackups(forPath: path, isSpecificFile: target.isSpecificFile)
             return
         }
 
@@ -107,6 +105,9 @@ final class FileSystemGuard {
         } catch {
             log.error("Locked \(path, privacy: .public) but could not remove backup \(backupPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
+        // Now that the lock is confirmed in place, sweep any orphaned backups
+        // left behind by an earlier interrupted lock of this target.
+        sweepOrphanedBackups(forPath: path, isSpecificFile: target.isSpecificFile)
     }
 
     /// Create an empty file at `path` and set the user-immutable flag.
@@ -139,18 +140,24 @@ final class FileSystemGuard {
     ///
     /// Re-verifies `isLocked(target)` on disk before touching anything so a
     /// stale UI cache (e.g. after running `unbrick.sh` in Terminal) can never
-    /// delete a live, repopulated directory.
-    func unlockTarget(_ target: PrivacyTarget) throws {
+    /// delete a live, repopulated directory. Returns `true` if a lock was
+    /// actually removed, or `false` if the target was not locked.
+    @discardableResult
+    func unlockTarget(_ target: PrivacyTarget) throws -> Bool {
         let path = target.resolvedPath
         try PathSafety.validateTargetPath(path, libraryRoot: libraryRoot)
 
+        let hadLock: Bool
         if fileManager.fileExists(atPath: path) {
             guard isLocked(target) else {
                 log.info("Unlock skipped for \(target.id, privacy: .public): path is not locked")
-                return
+                return false
             }
             try setImmutableFlag(at: path, immutable: false)
             try fileManager.removeItem(atPath: path)
+            hadLock = true
+        } else {
+            hadLock = false
         }
 
         // Recreate as directory (unless target is a specific file)
@@ -161,18 +168,32 @@ final class FileSystemGuard {
                 attributes: nil
             )
         }
+        return hadLock
     }
 
-    /// Sweep orphaned `<target>.bananablitz-bak-*` siblings left behind if a
-    /// previous lock operation was interrupted (e.g. quit/crash mid-delete).
-    func sweepOrphanedBackups(forPath path: String) {
+    /// Sweep orphaned `<target>.bananablitz-bak-<UUID>` siblings left behind if
+    /// a previous lock operation was interrupted after creating the lock file.
+    ///
+    /// Safety invariants:
+    ///   - Refuses paths outside `libraryRoot` or through a symlinked ancestor.
+    ///   - Only sweeps when `path` is currently locked on disk, so a backup
+    ///     preserved after `lockRollbackFailed`, a crash before `createLockFile`,
+    ///     or a live in-flight lock is never deleted.
+    func sweepOrphanedBackups(forPath path: String, isSpecificFile: Bool = false) {
+        guard (try? PathSafety.validateTargetPath(path, libraryRoot: libraryRoot, rejectExistingSymlink: false)) != nil else {
+            return
+        }
+        guard Self.isLocked(at: path, isSpecificFile: isSpecificFile) else { return }
+
         let parent = (path as NSString).deletingLastPathComponent
         let backupPrefix = (path as NSString).lastPathComponent + ".bananablitz-bak-"
         guard let siblings = try? fileManager.contentsOfDirectory(atPath: parent) else { return }
         for name in siblings where name.hasPrefix(backupPrefix) {
+            let suffix = String(name.dropFirst(backupPrefix.count))
+            guard UUID(uuidString: suffix) != nil else { continue }
             let siblingPath = (parent as NSString).appendingPathComponent(name)
             do {
-                try PathSafety.assertInsideLibrary(siblingPath, libraryRoot: libraryRoot)
+                try PathSafety.validateTargetPath(siblingPath, libraryRoot: libraryRoot, rejectExistingSymlink: false)
                 try fileManager.removeItem(atPath: siblingPath)
                 log.info("Removed orphaned lock backup: \(name, privacy: .public)")
             } catch {
@@ -185,7 +206,7 @@ final class FileSystemGuard {
     static func sweepAllOrphanedBackups(libraryRoot: String = PathSafety.defaultLibraryRoot) {
         let guardService = FileSystemGuard(libraryRoot: libraryRoot)
         for target in PrivacyTarget.allTargets {
-            guardService.sweepOrphanedBackups(forPath: target.resolvedPath)
+            guardService.sweepOrphanedBackups(forPath: target.resolvedPath, isSpecificFile: target.isSpecificFile)
         }
     }
 
@@ -201,13 +222,19 @@ final class FileSystemGuard {
         Self.isLocked(at: target.resolvedPath, isSpecificFile: target.isSpecificFile)
     }
 
-    /// Single-syscall lock check via POSIX `stat`: verifies existence,
-    /// non-directory status (for directory targets), and `UF_IMMUTABLE` in one call.
+    /// Single-syscall lock check via POSIX `lstat`: verifies existence,
+    /// non-symlink / non-directory status (for directory targets), and `UF_IMMUTABLE`
+    /// in one call without following symlinks.
     static func isLocked(at path: String, isSpecificFile: Bool) -> Bool {
         var st = stat()
-        guard stat(path, &st) == 0 else { return false }
+        guard lstat(path, &st) == 0 else { return false }
 
-        if !isSpecificFile && (st.st_mode & S_IFMT) == S_IFDIR {
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return false
+        }
+
+        if !isSpecificFile && fileType == S_IFDIR {
             // Directory target that still exists as a directory — not locked.
             return false
         }

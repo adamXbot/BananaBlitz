@@ -8,7 +8,7 @@ Deletes every file inside the directory and leaves the directory in place. The r
 
 ## Delete Databases Only
 
-Removes only database files, recursing into subfolders: `.db`, `.sqlite`, `.sqlite3`, `.sqlite-shm`, `.sqlite-wal` and `.segb`. Everything else is left alone. The least disruptive option, supported by KnowledgeC and Keyboard Profiling.
+Removes only database files and their SQLite write-ahead / journal sidecars, recursing into subfolders: `.db`, `.sqlite`, `.sqlite3`, `.segb`, and matching `-wal`, `-shm`, and `-journal` sidecars (such as `.db-wal`, `.db-shm`, `.sqlite-wal`, and `.sqlite-shm`). Everything else is left alone. The least disruptive option, supported by KnowledgeC and Keyboard Profiling.
 
 ## Lock with Immutable File
 

@@ -171,7 +171,9 @@ struct BananaBlitzApp: App {
         // interrupted lock. Skip overwriting scanResults if a catch-up clean
         // ran concurrently so pre-clean bytes never clobber post-clean state.
         DispatchQueue.global(qos: .utility).async {
-            FileSystemGuard.sweepAllOrphanedBackups()
+            if !startedCatchUpClean {
+                FileSystemGuard.sweepAllOrphanedBackups()
+            }
             let summary = startedCatchUpClean ? nil : TargetScanner.shared.summariseAll()
             let hasFDA = PermissionChecker.shared.hasFullDiskAccess()
             DispatchQueue.main.async {
@@ -190,9 +192,12 @@ struct BananaBlitzApp: App {
     static func prepareCompletedLaunch(appState: AppState, scheduler: SchedulerService) {
         // If `state.json` existed but failed to read/decode, pause the schedule
         // and leave targets untouched so corrupted state never triggers an
-        // unattended clean on fallback defaults.
+        // unattended clean on fallback defaults. Persist the explicit empty
+        // selection (a no-op when `persistenceDisabled` is set) so the next
+        // launch after backing up a corrupt file doesn't re-apply level defaults.
         if appState.didFailToLoadPersistedState {
             appState.isPaused = true
+            appState.savePersistedData()
         }
 
         // Only seed level defaults when no persisted `state.json` existed yet.

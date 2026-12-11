@@ -88,7 +88,8 @@ final class FileSystemGuardTests: XCTestCase {
         XCTAssertFalse(isDir.boolValue, "expected lock file, not directory")
         XCTAssertTrue(testGuard.isLocked(target))
 
-        try testGuard.unlockTarget(target)
+        let didUnlock = try testGuard.unlockTarget(target)
+        XCTAssertTrue(didUnlock, "unlocking a locked target must return true")
 
         // Directory restored.
         var isDir2: ObjCBool = false
@@ -243,7 +244,8 @@ final class FileSystemGuardTests: XCTestCase {
         try Data("important".utf8).write(to: sentinel)
         let target = makeTarget(path: dir.path)
 
-        try testGuard.unlockTarget(target)
+        let didUnlock = try testGuard.unlockTarget(target)
+        XCTAssertFalse(didUnlock, "unlockTarget must return false when target is not locked")
 
         var isDir: ObjCBool = false
         XCTAssertTrue(fm.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue)
@@ -251,17 +253,67 @@ final class FileSystemGuardTests: XCTestCase {
                        "unlockTarget must leave an unlocked live directory untouched")
     }
 
-    func test_sweepOrphanedBackups_removesLeftoverSiblingBackups() throws {
+    func test_sweepOrphanedBackups_removesLeftoverSiblingBackupsOnlyWhenLocked() throws {
         let testGuard = FileSystemGuard(libraryRoot: sandbox.path)
         let dir = sandbox.appendingPathComponent("biome")
-        let orphan = sandbox.appendingPathComponent("biome.bananablitz-bak-12345")
+        let orphan = sandbox.appendingPathComponent("biome.bananablitz-bak-\(UUID().uuidString)")
+        let nonUuidSibling = sandbox.appendingPathComponent("biome.bananablitz-bak-not-a-uuid")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try fm.createDirectory(at: orphan, withIntermediateDirectories: true)
         try Data("stale".utf8).write(to: orphan.appendingPathComponent("old.bin"))
+        try Data("keep".utf8).write(to: nonUuidSibling)
 
+        let target = makeTarget(path: dir.path)
+
+        // While unlocked (e.g. after rollback failure or before createLockFile),
+        // the backup may hold the user's only copy of data and MUST be preserved.
         testGuard.sweepOrphanedBackups(forPath: dir.path)
+        XCTAssertTrue(fm.fileExists(atPath: orphan.path), "must NOT sweep backup while target is unlocked")
 
-        XCTAssertFalse(fm.fileExists(atPath: orphan.path), "orphaned backup sibling should be swept")
-        XCTAssertTrue(fm.fileExists(atPath: dir.path), "live target directory must remain intact")
+        // Once locked, the orphaned UUID backup is safe to remove, while non-UUID siblings stay untouched.
+        try testGuard.lockTarget(target)
+        XCTAssertTrue(testGuard.isLocked(target))
+        XCTAssertFalse(fm.fileExists(atPath: orphan.path), "orphaned UUID backup should be swept once target is locked")
+        XCTAssertTrue(fm.fileExists(atPath: nonUuidSibling.path), "non-UUID sibling must never be deleted")
+    }
+
+    func test_sweepOrphanedBackups_refusesSymlinkedParentDirectory() throws {
+        let outside = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("bananablitz-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer {
+            unsetImmutableRecursive(at: outside)
+            try? fm.removeItem(at: outside)
+        }
+
+        // Put a locked file + UUID backup outside `sandbox`, then symlink a parent inside `sandbox`.
+        let realTarget = outside.appendingPathComponent("biome")
+        let outsideBackup = outside.appendingPathComponent("biome.bananablitz-bak-\(UUID().uuidString)")
+        try Data().write(to: realTarget)
+        try fm.setAttributes([.immutable: true], ofItemAtPath: realTarget.path)
+        try Data("precious".utf8).write(to: outsideBackup)
+
+        let linkParent = sandbox.appendingPathComponent("linked-parent")
+        try fm.createSymbolicLink(atPath: linkParent.path, withDestinationPath: outside.path)
+
+        let testGuard = FileSystemGuard(libraryRoot: sandbox.path)
+        testGuard.sweepOrphanedBackups(forPath: linkParent.appendingPathComponent("biome").path)
+
+        XCTAssertTrue(fm.fileExists(atPath: outsideBackup.path),
+                      "sweep must refuse symlinked ancestor and never delete outside libraryRoot")
+    }
+
+    func test_isLocked_falseForSymlinkPointingToLockedFile() throws {
+        let testGuard = FileSystemGuard(libraryRoot: sandbox.path)
+        let real = sandbox.appendingPathComponent("real-target")
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        let realTarget = makeTarget(path: real.path)
+        try testGuard.lockTarget(realTarget)
+        XCTAssertTrue(testGuard.isLocked(realTarget))
+
+        let link = sandbox.appendingPathComponent("link-target")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: real.path)
+        let linkTarget = makeTarget(path: link.path)
+        XCTAssertFalse(testGuard.isLocked(linkTarget), "lstat must not treat a symlink to a lock file as locked")
     }
 }

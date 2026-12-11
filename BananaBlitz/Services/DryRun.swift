@@ -38,6 +38,13 @@ struct DryRunPresentation: Identifiable, Codable, Hashable {
     var jobs: [CleaningJob] {
         reports.map { CleaningJob(target: $0.target, strategy: $0.strategy) }
     }
+
+    /// The subset of reviewed jobs whose targets are still enabled, keeping
+    /// each target's reviewed strategy (so a target unchecked while the window
+    /// was open is dropped, and a concurrent strategy change cannot escalate).
+    func jobs(enabledTargetIDs: Set<String>) -> [CleaningJob] {
+        jobs.filter { enabledTargetIDs.contains($0.target.id) }
+    }
 }
 
 enum DryRun {

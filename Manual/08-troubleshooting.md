@@ -43,7 +43,7 @@ Expand the target in Settings ▸ Targets and click **Unlock**, or run the recov
 
 ## Check for Updates reports an error or is disabled
 
-In-app updates use Sparkle against the signed release feed. Unsigned local development builds disable Sparkle checks by design; signed releases check the feed when you click **Check Now** (or on your chosen interval once automatic checks are enabled in Settings ▸ Updates). If a check fails due to a network error or firewall, you can always download the latest release directly from the releases page linked in Updates and About.
+In-app updates use Sparkle against the signed release feed. Sparkle checks the feed when you click **Check Now** (or on your chosen interval once automatic checks are enabled in Settings ▸ Updates); unsigned local builds cannot verify or apply signed updates. If a check fails due to a network error or firewall, you can always download the latest release directly from the releases page linked in Updates and About.
 
 ## Reporting a problem
 

@@ -7,6 +7,7 @@ struct ConfirmBlitzWindow: View {
     /// `nil` only if macOS restores the window without its value.
     let presentation: DryRunPresentation?
 
+    @Environment(AppState.self) private var appState
     @Environment(SchedulerService.self) private var scheduler
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -23,10 +24,14 @@ struct ConfirmBlitzWindow: View {
                     close()
                     return
                 }
-                // Execute the exact (target, strategy) plan the user reviewed
-                // rather than re-snapshotting AppState, so a concurrent edit
-                // cannot silently escalate a wipe to a destructive lock.
-                scheduler.performManualCleanRecordingOutcome(jobs: validPresentation.jobs)
+                // Execute the reviewed strategies intersected with currently
+                // enabled targets: a target deselected while this window was
+                // open is dropped, and a concurrent strategy change cannot
+                // silently escalate a wipe to a destructive lock.
+                let approvedJobs = validPresentation.jobs(enabledTargetIDs: appState.enabledTargetIDs)
+                if !approvedJobs.isEmpty {
+                    scheduler.performManualCleanRecordingOutcome(jobs: approvedJobs)
+                }
                 close()
             }
         )

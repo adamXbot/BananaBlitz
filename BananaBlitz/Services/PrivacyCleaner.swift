@@ -134,7 +134,7 @@ final class PrivacyCleaner: CleaningEngine {
                 }
             }
 
-            startSize = measuredSize(for: target, strategy: strategy, fileManager: activeFM)
+            startSize = TargetScanner.shared.stats(for: target, fileManager: activeFM).size
 
             var note: String?
             switch strategy {
@@ -147,8 +147,7 @@ final class PrivacyCleaner: CleaningEngine {
             }
 
             let afterStats = TargetScanner.shared.stats(for: target, fileManager: activeFM)
-            let afterMeasured = afterStats.size + sidecarSize(for: target, strategy: strategy, fileManager: activeFM)
-            let reclaimed = max(0, startSize - afterMeasured)
+            let reclaimed = max(0, startSize - afterStats.size)
             if let note {
                 log.info("Skipped \(target.id, privacy: .public): \(note, privacy: .public)")
             } else {
@@ -171,8 +170,7 @@ final class PrivacyCleaner: CleaningEngine {
             // Report whatever was actually removed before the failure, so a
             // wipe that got halfway is not recorded as "nothing happened".
             let afterStats = TargetScanner.shared.stats(for: target, fileManager: activeFM)
-            let afterMeasured = afterStats.size + sidecarSize(for: target, strategy: strategy, fileManager: activeFM)
-            let reclaimed = startSize > 0 ? max(0, startSize - afterMeasured) : 0
+            let reclaimed = startSize > 0 ? max(0, startSize - afterStats.size) : 0
             log.error("Cleaning \(target.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             let result = CleaningResult(
                 targetID: target.id,
@@ -230,8 +228,9 @@ final class PrivacyCleaner: CleaningEngine {
     /// system daemon can use the path again. This is the only way a lock is
     /// removed from inside the app.
     func unlock(target: PrivacyTarget) throws {
-        try guardService.unlockTarget(target)
-        log.info("Unlocked \(target.id, privacy: .public)")
+        if try guardService.unlockTarget(target) {
+            log.info("Unlocked \(target.id, privacy: .public)")
+        }
     }
 
     // MARK: - Strategy Implementations
@@ -253,7 +252,11 @@ final class PrivacyCleaner: CleaningEngine {
         if guardService.isLocked(target) { return Self.lockedSkipNote }
 
         if target.isSpecificFile {
-            try fm.removeItem(atPath: path)
+            do {
+                try fm.removeItem(atPath: path)
+            } catch where Self.isNoSuchFileError(error) {
+                return nil
+            }
             return nil
         }
 
@@ -271,6 +274,9 @@ final class PrivacyCleaner: CleaningEngine {
                 }
                 do {
                     try fm.removeItem(atPath: itemPath)
+                } catch where Self.isNoSuchFileError(error) {
+                    // Daemon removed the file between listing and deletion; already gone.
+                    return
                 } catch {
                     failures.append((item: item, error: error))
                 }
@@ -314,6 +320,8 @@ final class PrivacyCleaner: CleaningEngine {
                 do {
                     try PathSafety.assertInsideStandardisedLibrary(candidate, standardisedLibrary: standardisedLibraryRoot)
                     try fm.removeItem(atPath: candidate)
+                } catch where Self.isNoSuchFileError(error) {
+                    continue
                 } catch {
                     failures.append((item: (candidate as NSString).lastPathComponent, error: error))
                 }
@@ -357,6 +365,8 @@ final class PrivacyCleaner: CleaningEngine {
                     do {
                         try PathSafety.assertInsideStandardisedLibrary(fileURL.path, standardisedLibrary: stdLib)
                         try fm.removeItem(at: fileURL)
+                    } catch where Self.isNoSuchFileError(error) {
+                        return true
                     } catch {
                         failures.append((item: fileURL.lastPathComponent, error: error))
                     }
@@ -375,31 +385,19 @@ final class PrivacyCleaner: CleaningEngine {
         return nil
     }
 
-    /// Measure bytes for a target, including SQLite WAL/SHM/journal sidecars
-    /// when cleaning a specific-file database target.
-    private func measuredSize(
-        for target: PrivacyTarget,
-        strategy: CleaningStrategy,
-        fileManager fm: FileManager
-    ) -> Int64 {
-        TargetScanner.shared.stats(for: target, fileManager: fm).size
-            + sidecarSize(for: target, strategy: strategy, fileManager: fm)
-    }
-
-    private func sidecarSize(
-        for target: PrivacyTarget,
-        strategy: CleaningStrategy,
-        fileManager fm: FileManager
-    ) -> Int64 {
-        guard strategy == .deleteDatabases && target.isSpecificFile else { return 0 }
-        var total: Int64 = 0
-        let path = target.resolvedPath
-        for sidecar in CleaningStrategy.databaseSidecarPaths(for: path) {
-            guard !PathSafety.isSymbolicLink(at: sidecar),
-                  let attrs = try? fm.attributesOfItem(atPath: sidecar),
-                  let size = attrs[.size] as? Int64 else { continue }
-            total += size
+    /// True when `error` (or its underlying error) indicates a file vanished
+    /// between enumeration and deletion (e.g. rotated by a system daemon).
+    static func isNoSuchFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileNoSuchFileError {
+            return true
         }
-        return total
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isNoSuchFileError(underlying)
+        }
+        return false
     }
 }

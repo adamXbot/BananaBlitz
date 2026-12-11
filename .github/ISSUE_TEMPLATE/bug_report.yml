@@ -217,5 +217,5 @@ body:
           required: true
         - label: I can reproduce this consistently (or I've described the conditions under which it happens).
           required: false
-        - label: This is **not** a security vulnerability. (Security issues should go to `security@adamxbot.dev`, not a public issue.)
+        - label: This is **not** a security vulnerability. (Report security issues privately via [GitHub Security Advisories](https://github.com/adamXbot/BananaBlitz/security/advisories/new), not a public issue.)
           required: true

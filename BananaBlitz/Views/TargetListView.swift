@@ -92,6 +92,7 @@ struct TargetListView: View {
                     isEnabled: appState.isTargetEnabled(target),
                     isLocked: appState.lockStates[target.id] ?? false,
                     isPresent: appState.targetPresence[target.id] ?? true,
+                    isCleaning: appState.isCurrentlyCleaning,
                     strategy: appState.strategyFor(target),
                     onToggle: { appState.toggleTarget(target) },
                     onStrategyChange: { appState.setStrategy($0, for: target) },

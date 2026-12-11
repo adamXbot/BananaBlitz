@@ -87,7 +87,11 @@ final class SchedulerService {
     }
 
     /// Rebuild the timer based on current app state settings.
-    func updateSchedule() {
+    ///
+    /// Pass `preserveExistingIfNeverCleaned: true` only on system wake so a
+    /// never-cleaned install keeps its remaining countdown across sleep, while
+    /// explicit interval changes (e.g. 1h → 24h) immediately recompute from now.
+    func updateSchedule(preserveExistingIfNeverCleaned: Bool = false) {
         dispatchPrecondition(condition: .onQueue(.main))
         timer?.invalidate()
         timer = nil
@@ -108,7 +112,7 @@ final class SchedulerService {
         let fireDate = Self.nextFireDate(
             interval: interval.rawValue,
             lastCleanDate: state.lastCleanDate,
-            existingNextCleanDate: nextCleanDate
+            existingNextCleanDate: preserveExistingIfNeverCleaned ? nextCleanDate : nil
         )
         isActive = true
         nextCleanDate = fireDate
@@ -172,7 +176,7 @@ final class SchedulerService {
         ) { [weak self] _ in
             self?.log.debug("System woke — re-checking schedule")
             self?.catchUpIfOverdue()
-            self?.updateSchedule()
+            self?.updateSchedule(preserveExistingIfNeverCleaned: true)
         }
     }
 
@@ -196,6 +200,11 @@ final class SchedulerService {
         let jobs = Self.unattendedJobs(for: state)
         guard !jobs.isEmpty else {
             log.debug("Scheduled fire skipped: no enabled targets")
+            if isActive {
+                // Advance the displayed countdown rather than leaving it stuck
+                // in the past ("Imminent") while the user has all targets off.
+                updateSchedule()
+            }
             return
         }
 
@@ -222,8 +231,10 @@ final class SchedulerService {
                 }
                 if self.isActive {
                     self.updateSchedule()
-                } else {
+                } else if self.appState != nil, !state.isPaused, state.scheduleInterval != .manual {
                     self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
+                } else {
+                    self.nextCleanDate = nil
                 }
 
                 let failures = results.filter { !$0.success }

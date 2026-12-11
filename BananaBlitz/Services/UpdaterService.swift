@@ -15,8 +15,9 @@ import Sparkle
 ///   3. An appcast.xml hosted at a stable URL, with `SUFeedURL` in
 ///      `Info.plist` pointing to it.
 ///
-/// Until those are in place the updater stays dormant: Sparkle logs and
-/// ignores a check, and `SPUUpdater.canCheckForUpdates` stays false.
+/// `Info.plist` sets `SUFeedURL` and `SUPublicEDKey`. Automatic checks stay
+/// off (`SUEnableAutomaticChecks` is false) until the user enables them in
+/// Settings ▸ Updates, and test launches leave the updater dormant.
 @MainActor
 final class UpdaterService {
     private let controller: SPUStandardUpdaterController

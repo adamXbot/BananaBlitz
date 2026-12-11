@@ -264,10 +264,23 @@ final class SchedulerServiceTests: XCTestCase {
 
         BananaBlitzApp.prepareCompletedLaunch(appState: state, scheduler: scheduler)
         defer { scheduler.stop() }
+        state.flushPersistence()
 
         XCTAssertTrue(state.isPaused, "corrupt state load must pause unattended scheduling")
         XCTAssertFalse(scheduler.isActive)
         XCTAssertTrue(state.enabledTargetIDs.isEmpty, "corrupt state load must not re-enable defaults")
+
+        // Second launch after corrupt file was backed up must still keep targets empty
+        // rather than treating the missing file as a fresh install and enabling defaults.
+        let secondScheduler = SchedulerService(cleaner: SpyCleaner())
+        let secondState = AppState(persistenceURL: tempURL)
+        secondState.notificationStyle = .silent
+        BananaBlitzApp.prepareCompletedLaunch(appState: secondState, scheduler: secondScheduler)
+        defer { secondScheduler.stop() }
+
+        XCTAssertTrue(secondState.didLoadPersistedState)
+        XCTAssertTrue(secondState.enabledTargetIDs.isEmpty,
+                      "second launch after corrupt state recovery must not re-enable default targets")
     }
 
     func test_nextFireDate_preservesRemainingTimeAcrossWakeAndRelaunch() {
@@ -284,6 +297,15 @@ final class SchedulerServiceTests: XCTestCase {
         XCTAssertEqual(next.timeIntervalSince(now), 3600, accuracy: 0.01,
                        "should fire in remaining 1h, not push out a full 24h")
 
+        // Overdue lastCleanDate falls back to now + interval (catch-up handles immediate fire).
+        let overdue = SchedulerService.nextFireDate(
+            interval: interval,
+            lastCleanDate: now.addingTimeInterval(-30 * 3600),
+            existingNextCleanDate: nil,
+            now: now
+        )
+        XCTAssertEqual(overdue.timeIntervalSince(now), interval, accuracy: 0.01)
+
         // When never cleaned, a valid future existingNextCleanDate is preserved on wake.
         let preserved = SchedulerService.nextFireDate(
             interval: ScheduleInterval.fourHours.rawValue,
@@ -292,6 +314,93 @@ final class SchedulerServiceTests: XCTestCase {
             now: now
         )
         XCTAssertEqual(preserved.timeIntervalSince(now), 1800, accuracy: 0.01)
+    }
+
+    func test_updateSchedule_intervalChangeWhenNeverCleanedRecomputesFromNow() {
+        let scheduler = SchedulerService(cleaner: SpyCleaner())
+        let state = AppState(persistenceURL: tempURL)
+        state.scheduleInterval = .oneHour
+        state.lastCleanDate = nil
+        scheduler.attachStateForTesting(state)
+        defer { scheduler.stop() }
+
+        scheduler.updateSchedule()
+        let oneHourDate = try! XCTUnwrap(scheduler.nextCleanDate)
+        XCTAssertEqual(oneHourDate.timeIntervalSinceNow, ScheduleInterval.oneHour.rawValue, accuracy: 5)
+
+        // Wake preserves existing fire date when never cleaned.
+        scheduler.updateSchedule(preserveExistingIfNeverCleaned: true)
+        XCTAssertEqual(scheduler.nextCleanDate, oneHourDate)
+
+        // Changing interval from 1h → 24h must NOT keep the old 1h fire date.
+        state.scheduleInterval = .twentyFourHours
+        scheduler.updateSchedule()
+        let twentyFourHourDate = try! XCTUnwrap(scheduler.nextCleanDate)
+        XCTAssertEqual(twentyFourHourDate.timeIntervalSinceNow, ScheduleInterval.twentyFourHours.rawValue, accuracy: 5,
+                       "lengthening interval on a never-cleaned install must push nextCleanDate out to 24h")
+    }
+
+    func test_performScheduledClean_emptyTargetsAdvancesNextCleanDate() {
+        let spy = SpyCleaner()
+        let scheduler = SchedulerService(cleaner: spy)
+        let state = AppState(persistenceURL: tempURL)
+        state.scheduleInterval = .oneHour
+        state.enabledTargetIDs = []
+        scheduler.attachStateForTesting(state)
+        defer { scheduler.stop() }
+
+        scheduler.updateSchedule()
+        // Simulate timer firing with a past nextCleanDate.
+        scheduler.nextCleanDate = Date().addingTimeInterval(-10)
+        XCTAssertEqual(scheduler.timeUntilNextClean, "Imminent")
+
+        scheduler.performScheduledClean()
+
+        XCTAssertEqual(spy.receivedJobCount, 0)
+        let updated = try! XCTUnwrap(scheduler.nextCleanDate)
+        XCTAssertGreaterThan(updated.timeIntervalSinceNow, 3500,
+                             "empty-target fire must advance nextCleanDate instead of sticking on Imminent")
+    }
+
+    func test_performManualClean_rearmsScheduleFromCompletion() {
+        let spy = SpyCleaner()
+        let scheduler = SchedulerService(cleaner: spy)
+        let state = AppState(persistenceURL: tempURL)
+        state.setDefaultTargets(for: .basic)
+        state.scheduleInterval = .fourHours
+        // Last clean was 3h50m ago, so schedule would fire in ~10m.
+        state.lastCleanDate = Date().addingTimeInterval(-(3 * 3600 + 50 * 60))
+        scheduler.attachStateForTesting(state)
+        defer { scheduler.stop() }
+
+        scheduler.updateSchedule()
+        let beforeManual = try! XCTUnwrap(scheduler.nextCleanDate)
+        XCTAssertLessThan(beforeManual.timeIntervalSinceNow, 15 * 60)
+
+        let done = expectation(description: "manual clean finished")
+        scheduler.performManualClean { _ in done.fulfill() }
+        wait(for: [done], timeout: 5)
+
+        let afterManual = try! XCTUnwrap(scheduler.nextCleanDate)
+        XCTAssertEqual(afterManual.timeIntervalSinceNow, ScheduleInterval.fourHours.rawValue, accuracy: 5,
+                       "manual clean must re-arm the timer for a full interval from now")
+    }
+
+    func test_dryRunPresentation_intersectsReviewedJobsWithCurrentlyEnabledTargets() {
+        let basic = PrivacyTarget.basicTargets
+        XCTAssertGreaterThanOrEqual(basic.count, 2)
+        let reports = basic.map {
+            DryRunReport(target: $0, strategy: .wipeContents, bytesAtRisk: 0, itemsAtRisk: 0, action: "Empty")
+        }
+        let presentation = DryRunPresentation(reports: reports)
+
+        // User unchecks the first target while Confirm Blitz is open.
+        let stillEnabled = Set(basic.dropFirst().map(\.id))
+        let filtered = presentation.jobs(enabledTargetIDs: stillEnabled)
+
+        XCTAssertEqual(filtered.count, basic.count - 1)
+        XCTAssertFalse(filtered.contains { $0.target.id == basic[0].id },
+                       "target disabled while Confirm Blitz was open must not run")
     }
 
     func test_performManualClean_executesReviewedJobsRatherThanFreshSnapshot() {

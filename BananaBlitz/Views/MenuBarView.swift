@@ -116,20 +116,27 @@ struct MenuBarView: View {
     // MARK: - Action
 
     private var actionSection: some View {
-        VStack(spacing: 8) {
+        let noTargetsEnabled = appState.enabledTargetIDs.isEmpty
+        return VStack(spacing: 8) {
             // The primary action in the popover takes ⌘↩ (requiring Command
             // avoids triggering a clean with a stray double-Return).
             CleanButton(
                 title: cleanButtonTitle,
                 icon: "bolt.fill",
                 isLoading: appState.isCurrentlyCleaning || isPreparingCleanPreview,
-                shortcut: KeyboardShortcut(.return, modifiers: .command)
+                isDisabled: noTargetsEnabled,
+                shortcut: noTargetsEnabled ? nil : KeyboardShortcut(.return, modifiers: .command)
             ) {
                 prepareManualClean()
             }
+            .help(noTargetsEnabled ? "Enable at least one target in Settings ▸ Targets to run a clean." : "")
             .accessibilityIdentifier(AccessibilityID.MenuBar.blitzNow)
 
-            if let outcome = appState.lastManualCleanOutcome, !appState.isCurrentlyCleaning {
+            if noTargetsEnabled && !appState.isCurrentlyCleaning {
+                Text("No targets enabled — choose targets in Settings.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } else if let outcome = appState.lastManualCleanOutcome, !appState.isCurrentlyCleaning {
                 cleanOutcomeRow(outcome)
             }
         }

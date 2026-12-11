@@ -99,11 +99,48 @@ final class TargetScanner {
 
     /// Single-pass inspection of a target: existence, lock flag, total byte size,
     /// and item count without walking the directory tree more than once.
-    /// Uses `lstat` so a symlinked target path is never followed out of `~/Library`.
+    /// Uses `lstat` so a symlink at the target path itself is never followed
+    /// (ancestor symlinks are guarded by `PathSafety.validateTargetPath`).
     func stats(for target: PrivacyTarget, fileManager: FileManager = .default) -> TargetStats {
         let path = target.resolvedPath
         var st = stat()
-        guard lstat(path, &st) == 0 else {
+        let mainExists = lstat(path, &st) == 0
+
+        if target.isSpecificFile {
+            var totalSize: Int64 = 0
+            var itemCount = 0
+            var exists = false
+            var isLocked = false
+
+            if mainExists {
+                let fileType = st.st_mode & S_IFMT
+                if fileType == S_IFLNK {
+                    return TargetStats(size: 0, itemCount: 0, exists: true, isLocked: false)
+                }
+                exists = true
+                totalSize += Int64(st.st_size)
+                itemCount += 1
+                isLocked = (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
+            }
+
+            // Include SQLite WAL/SHM/journal sidecars for specific-file database
+            // targets so Targets, DryRun, and PrivacyCleaner report the same bytes.
+            if CleaningStrategy.isDatabaseFileName((path as NSString).lastPathComponent) {
+                for sidecar in CleaningStrategy.databaseSidecarPaths(for: path) {
+                    var sidecarStat = stat()
+                    guard lstat(sidecar, &sidecarStat) == 0 else { continue }
+                    guard (sidecarStat.st_mode & S_IFMT) == S_IFREG else { continue }
+                    exists = true
+                    totalSize += Int64(sidecarStat.st_size)
+                    itemCount += 1
+                }
+            }
+
+            guard exists else { return .missing }
+            return TargetStats(size: totalSize, itemCount: itemCount, exists: true, isLocked: isLocked)
+        }
+
+        guard mainExists else {
             return .missing
         }
 
@@ -115,7 +152,7 @@ final class TargetScanner {
         let isDir = fileType == S_IFDIR
         let isImmutable = (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
 
-        if target.isSpecificFile || !isDir {
+        if !isDir {
             let size = Int64(st.st_size)
             return TargetStats(size: size, itemCount: 1, exists: true, isLocked: isImmutable)
         }

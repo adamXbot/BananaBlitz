@@ -386,4 +386,15 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.scheduleInterval, .fourHours, "malformed interval must not silently become .manual (0)")
         XCTAssertTrue(state.showMenuBarStatus, "malformed bool must fall back to its default")
     }
+
+    func test_strategyFor_fallsBackWhenStoredStrategyIsUnsupported() throws {
+        let keyboard = try XCTUnwrap(PrivacyTarget.allTargets.first { $0.id == "keyboard-profiling" })
+        XCTAssertEqual(keyboard.supportedStrategies, [.deleteDatabases])
+
+        let state = AppState(persistenceURL: tempURL)
+        state.targetStrategies[keyboard.id] = .replaceWithFile
+
+        XCTAssertEqual(state.strategyFor(keyboard), .deleteDatabases,
+                       "unsupported persisted strategy must fall back to target.defaultStrategy")
+    }
 }

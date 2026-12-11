@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Add approved release notes with `just version VERSION NOTES_FILE` before shipping.
+
 ## 1.1.0
 
 First Developer ID signed, notarised release with in-app updates.
@@ -14,7 +18,7 @@ Fixed
 - "Run Self-Test…" and "Preview Next Clean…" could open with an empty report or overlap on rapid clicks.
 - "Reset All Settings…" left the Settings window open behind setup and did not reset schedule or safety preferences.
 - `Unlock` now verifies the path is still locked on disk before removing it, preventing stale UI state from touching a restored directory.
-- "Delete Databases Only" now removes SQLite `-wal`, `-shm`, and `-journal` sidecars alongside `.db` files, and directory wipes continue past individual undeletable files instead of aborting early.
+- "Delete Databases Only" now removes SQLite `-wal`, `-shm`, and `-journal` sidecars alongside `.db` files, and directory wipes continue past individual undeletable top-level items instead of aborting early.
 - Cached target sizes were not refreshed after a clean; the "Next clean" countdown and "Cleaned … ago" status did not update while the popover stayed open.
 - The permission step's explanation was truncated to one line; the per-target switch had no accessible name.
 
@@ -22,7 +26,3 @@ Added
 - In-app updates via Sparkle (signed appcast published on GitHub Pages; automatic checks stay off until turned on in Settings ▸ Updates).
 - Concurrent single-pass scanning, dry-run, and cleaning, batched background state persistence, and `@Observable` state tracking.
 - An end-to-end UI test suite (`just ui-test`) that runs the real app against a throwaway home directory: setup, the menu bar, Settings, a real clean, the lock and unlock round trip, save panels, and light and dark screenshots of every surface.
-
-## Unreleased
-
-Add approved release notes with `just version VERSION NOTES_FILE` before shipping.
