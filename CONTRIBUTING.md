@@ -146,7 +146,7 @@ All live in `Scripts/`:
 
 ## Dependencies
 
-Sparkle is the only package dependency, declared in `project.yml` from 2.10.0 and
+Sparkle is the only package dependency, declared in `project.yml` from 2.10.1 and
 resolved in the committed `Package.resolved`. Regenerate the project and
 re-resolve after a bump so the tracked files match what CI generates.
 Renovate keeps it and the Actions workflows current via the shared
