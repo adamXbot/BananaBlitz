@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Shared guardrails for every filesystem operation BananaBlitz performs.
@@ -15,8 +16,18 @@ enum PathSafety {
         libraryRoot: String = PathSafety.defaultLibraryRoot,
         rejectExistingSymlink: Bool = true
     ) throws {
-        try assertInsideLibrary(path, libraryRoot: libraryRoot)
-        try assertNoSymlinkedAncestors(path, libraryRoot: libraryRoot)
+        let standardised = (path as NSString).standardizingPath
+        let standardisedLibrary = (libraryRoot as NSString).standardizingPath
+
+        try assertInsideStandardisedLibrary(
+            standardised,
+            originalPath: path,
+            standardisedLibrary: standardisedLibrary
+        )
+        try assertNoSymlinkedAncestors(
+            standardised: standardised,
+            standardisedLibrary: standardisedLibrary
+        )
 
         if rejectExistingSymlink, isSymbolicLink(at: path) {
             throw BananaBlitzError.refusedSymlink(path)
@@ -29,39 +40,59 @@ enum PathSafety {
     ) throws {
         let standardised = (path as NSString).standardizingPath
         let standardisedLibrary = (libraryRoot as NSString).standardizingPath
+        try assertInsideStandardisedLibrary(
+            standardised,
+            originalPath: path,
+            standardisedLibrary: standardisedLibrary
+        )
+    }
 
+    /// Fast path for hot loops where `libraryRoot` has already been standardised once.
+    static func assertInsideStandardisedLibrary(
+        _ path: String,
+        standardisedLibrary: String
+    ) throws {
+        let standardised = (path as NSString).standardizingPath
+        try assertInsideStandardisedLibrary(
+            standardised,
+            originalPath: path,
+            standardisedLibrary: standardisedLibrary
+        )
+    }
+
+    private static func assertInsideStandardisedLibrary(
+        _ standardised: String,
+        originalPath: String,
+        standardisedLibrary: String
+    ) throws {
         if standardised == standardisedLibrary { return }
         if standardised.hasPrefix(standardisedLibrary + "/") { return }
 
-        throw BananaBlitzError.refusedOutsideLibrary(path)
+        throw BananaBlitzError.refusedOutsideLibrary(originalPath)
     }
 
+    /// Single-syscall symlink check via POSIX `lstat`, avoiding `URL` and
+    /// throwing `NSError` allocations on every non-symlink path.
     static func isSymbolicLink(at path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           values.isSymbolicLink == true {
-            return true
-        }
-
-        return (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
     }
 
     private static func assertNoSymlinkedAncestors(
-        _ path: String,
-        libraryRoot: String
+        standardised: String,
+        standardisedLibrary: String
     ) throws {
-        let standardised = (path as NSString).standardizingPath
-        let standardisedLibrary = (libraryRoot as NSString).standardizingPath
         let libraryComponents = (standardisedLibrary as NSString).pathComponents
         let pathComponents = (standardised as NSString).pathComponents
 
         guard pathComponents.count > libraryComponents.count else { return }
 
-        var current = URL(fileURLWithPath: standardisedLibrary, isDirectory: true)
+        var current = standardisedLibrary
         for component in pathComponents.dropFirst(libraryComponents.count).dropLast() {
-            current.appendPathComponent(component, isDirectory: true)
-            if isSymbolicLink(at: current.path) {
-                throw BananaBlitzError.refusedSymlink(current.path)
+            current = current.hasSuffix("/") ? current + component : current + "/" + component
+            if isSymbolicLink(at: current) {
+                throw BananaBlitzError.refusedSymlink(current)
             }
         }
     }

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Step 5: Execute the initial clean with a satisfying animation.
 struct CleanStepView: View {
-    @EnvironmentObject var appState: AppState
+    @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let scanResults: [String: Int64]
 
@@ -13,8 +13,7 @@ struct CleanStepView: View {
     @State private var totalReclaimed: Int64 = 0
     @State private var currentTarget: String = ""
     @State private var results: [CleaningResult] = []
-    @State private var dryRunReports: [DryRunReport] = []
-    @State private var confirmationPresented = false
+    @State private var confirmation: DryRunPresentation?
     @State private var isPreparingPreview = false
 
     var body: some View {
@@ -32,16 +31,17 @@ struct CleanStepView: View {
             Spacer()
         }
         .padding(24)
-        .sheet(isPresented: $confirmationPresented) {
+        .sheet(item: $confirmation) { confirmation in
             DryRunSheet(
-                reports: dryRunReports,
+                reports: confirmation.reports,
                 title: "Confirm First Blitz",
                 confirmTitle: "Blitz It",
                 confirmRole: .destructive,
-                onClose: { confirmationPresented = false },
+                onClose: { self.confirmation = nil },
                 onConfirm: {
-                    confirmationPresented = false
-                    startCleaning()
+                    let confirmedJobs = confirmation.jobs
+                    self.confirmation = nil
+                    startCleaning(jobs: confirmedJobs)
                 }
             )
         }
@@ -58,6 +58,7 @@ struct CleanStepView: View {
             VStack(spacing: 8) {
                 Text("Ready to Blitz!")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.readyTitle)
 
                 let targets = appState.enabledTargets
                 let totalSize = targets.reduce(Int64(0)) { $0 + (scanResults[$1.id] ?? 0) }
@@ -65,6 +66,7 @@ struct CleanStepView: View {
                 Text("Will clean \(targets.count) targets · \(totalSize.formattedBytes) estimated")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.readySummary)
             }
 
             // Reflect the shared clean mutex: if a scheduled/catch-up clean is
@@ -79,6 +81,7 @@ struct CleanStepView: View {
                 prepareConfirmation()
             }
             .frame(width: 200)
+            .accessibilityIdentifier(AccessibilityID.Onboarding.blitz)
         }
     }
 
@@ -154,10 +157,12 @@ struct CleanStepView: View {
             VStack(spacing: 8) {
                 Text("All Clean! 🎉")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.completionTitle)
 
                 Text("\(totalReclaimed.formattedBytes) of tracking data removed")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.completionBytes)
             }
 
             // Results summary
@@ -183,6 +188,8 @@ struct CleanStepView: View {
                     }
                 }
                 .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(AccessibilityID.Onboarding.completionSummary)
             }
 
             Text("BananaBlitz will continue cleaning on your chosen schedule.\nClick the 🍌 in your menu bar to manage.")
@@ -206,14 +213,13 @@ struct CleanStepView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let reports = DryRun.plan(jobs: jobs)
             DispatchQueue.main.async {
-                dryRunReports = reports
                 isPreparingPreview = false
-                confirmationPresented = true
+                confirmation = DryRunPresentation(reports: reports)
             }
         }
     }
 
-    private func startCleaning() {
+    private func startCleaning(jobs confirmedJobs: [CleaningJob]) {
         // Acquire the shared clean mutex so this first-run clean can't race a
         // scheduled / catch-up clean against the same ~/Library paths.
         guard appState.beginCleaningIfIdle() else {
@@ -222,12 +228,14 @@ struct CleanStepView: View {
         }
         isCleaning = true
 
-        // Snapshot the workload on the main thread so the background task
-        // never reads `@Published` state.
-        let jobs = appState.snapshotCleaningJobs()
+        // Execute the exact jobs reviewed in the confirmation sheet.
+        let jobs = confirmedJobs
 
         DispatchQueue.global(qos: .userInitiated).async {
             var allResults: [CleaningResult] = []
+            var postCleanStates: [String: TargetPostCleanState] = [:]
+            allResults.reserveCapacity(jobs.count)
+            postCleanStates.reserveCapacity(jobs.count)
 
             for (index, job) in jobs.enumerated() {
                 DispatchQueue.main.async {
@@ -238,11 +246,11 @@ struct CleanStepView: View {
                     }
                 }
 
-                let result = PrivacyCleaner.shared.clean(target: job.target, strategy: job.strategy)
-                allResults.append(result)
-
-                // Small delay for visual feedback
-                Thread.sleep(forTimeInterval: 0.15)
+                let detailed = PrivacyCleaner.shared.cleanDetailed(target: job.target, strategy: job.strategy)
+                allResults.append(detailed.result)
+                if let state = detailed.postCleanState {
+                    postCleanStates[job.target.id] = state
+                }
             }
 
             DispatchQueue.main.async {
@@ -254,13 +262,14 @@ struct CleanStepView: View {
                     isCleaning = false
                     isComplete = true
 
-                    // Record results
-                    for result in allResults {
-                        appState.addResult(result)
-                    }
+                    // Record results in a single batch publish + write.
+                    appState.addResults(allResults)
                 }
                 // Release the shared clean mutex acquired in startCleaning().
                 appState.endCleaning()
+                // Patch cached sizes/locks/presence from the clean measurements
+                // instead of re-scanning all 26 targets from scratch.
+                appState.applyTargetStates(postCleanStates)
             }
         }
     }

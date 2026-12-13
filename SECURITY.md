@@ -6,7 +6,7 @@ reports seriously.
 
 ## Reporting a vulnerability
 
-**Please don't open a public GitHub issue.** 
+**Please don't open a public GitHub issue.** Report security vulnerabilities privately using [GitHub Security Advisories](https://github.com/adamXbot/BananaBlitz/security/advisories/new) and include:
 
 - A description of the issue and its impact.
 - Steps to reproduce, or a proof-of-concept if you have one.

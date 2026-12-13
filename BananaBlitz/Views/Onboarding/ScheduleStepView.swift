@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Step 6: Configure scheduling and background launch behaviour.
 struct ScheduleStepView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var scheduler: SchedulerService
+    @Environment(AppState.self) private var appState
+    @Environment(SchedulerService.self) private var scheduler
 
     var body: some View {
         VStack(spacing: 24) {
@@ -51,6 +51,8 @@ struct ScheduleStepView: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .frame(width: 200)
+                    .accessibilityLabel("Cleaning interval")
+                    .accessibilityIdentifier(AccessibilityID.Onboarding.scheduleInterval)
                 }
                 .padding(16)
                 .frame(maxWidth: 320)

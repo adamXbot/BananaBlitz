@@ -10,6 +10,7 @@ struct TargetRowView: View {
     /// existing but being empty), so the row can say so instead of showing
     /// nothing.
     var isPresent: Bool = true
+    var isCleaning: Bool = false
     let strategy: CleaningStrategy
     let onToggle: () -> Void
     let onStrategyChange: (CleaningStrategy) -> Void
@@ -41,6 +42,7 @@ struct TargetRowView: View {
                         Text(target.name)
                             .font(.system(size: 12, weight: .medium))
                             .lineLimit(1)
+                            .accessibilityIdentifier(AccessibilityID.Targets.row(target.id))
 
                         if isLocked {
                             Image(systemName: "lock.fill")
@@ -62,11 +64,14 @@ struct TargetRowView: View {
                     Text("not present on this Mac")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .accessibilityIdentifier(AccessibilityID.Targets.size(target.id))
                 } else if size > 0 {
                     SizeLabel(bytes: size, style: .compact)
+                        .accessibilityIdentifier(AccessibilityID.Targets.size(target.id))
                 }
 
-                // Toggle
+                // Toggle. The visible label is hidden, so give assistive
+                // technology a real one instead of an anonymous switch.
                 Toggle("", isOn: Binding(
                     get: { isEnabled },
                     set: { _ in onToggle() }
@@ -74,6 +79,8 @@ struct TargetRowView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
+                .accessibilityLabel("Clean \(target.name)")
+                .accessibilityIdentifier(AccessibilityID.Targets.toggle(target.id))
 
                 // Disclosure affordance — signals the row expands to reveal
                 // the side-effect, path, and strategy.
@@ -132,6 +139,8 @@ struct TargetRowView: View {
                             .pickerStyle(.menu)
                             .controlSize(.mini)
                             .labelsHidden()
+                            .accessibilityLabel("Strategy for \(target.name)")
+                            .accessibilityIdentifier(AccessibilityID.Targets.strategy(target.id))
                         }
                     } else {
                         HStack(spacing: 4) {
@@ -157,6 +166,9 @@ struct TargetRowView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
+                            .opacity(isCleaning ? 0.45 : 1.0)
+                            .disabled(isCleaning)
+                            .accessibilityIdentifier(AccessibilityID.Targets.verify(target.id))
                         }
 
                         if isLocked, let onUnlock = onUnlock {
@@ -171,7 +183,10 @@ struct TargetRowView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.orange)
+                            .opacity(isCleaning ? 0.45 : 1.0)
+                            .disabled(isCleaning)
                             .help("Removes the lock file and recreates the empty directory so the system daemon can use it again. Cleaning never does this on its own.")
+                            .accessibilityIdentifier(AccessibilityID.Targets.unlock(target.id))
                         }
                     }
                 }

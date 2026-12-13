@@ -7,7 +7,7 @@ Open Settings with ⌘, or the gear in the menu bar popover. The window has five
 - **Open BananaBlitz at login.** Registers the app as a login item. The caption reports the real state: enabled, waiting for your approval in System Settings, or unavailable for this copy of the app.
 - **Icon.** The menu bar glyph: the colour banana, the monochrome banana that matches the menu bar, or the Sparkles symbol.
 - **Show a status badge on the icon.** The small dot that reports the schedule and cleaning state.
-- **Open with ⌘⌃B from anywhere.** A global shortcut for the menu bar item, off by default.
+- **Open menu bar item with ⌘⌃B.** Enables the ⌘⌃B keyboard shortcut to open the menu bar popover while BananaBlitz is active, off by default.
 - **After automatic cleans.** Silent, Summary or Detailed notifications. See [Schedule](05-schedule.md).
 - **Full Disk Access.** Whether the permission is granted, with a button to the right pane of System Settings. The status refreshes while the tab is open.
 - **About BananaBlitz.** The version, build, links and acknowledgements.
@@ -34,8 +34,8 @@ Search by name, description or path, show one level at a time, and switch each t
 
 ## Updates
 
-The current version and channel, when updates were last checked, whether to check automatically and how often, **Check Now** and the release notes. Automatic checks are off until you turn them on. Updates use Sparkle and are dormant until a feed is published; see [Troubleshooting](08-troubleshooting.md).
+The current version and channel, when updates were last checked, whether to check automatically and how often, **Check Now** and the release notes. Updates use [Sparkle](https://sparkle-project.org) against the signed release feed; automatic checks stay off until you turn them on.
 
 ## Keyboard shortcuts
 
-**Help ▸ Keyboard Shortcuts** (⌘?) lists every shortcut: ⌘, for Settings, ⌘? for this list, ⌘H to hide, ⌘Q to quit, ⌘⌃B for the menu bar item when the global shortcut is on, and ⌘↩ for Blitz Now while the popover is open.
+**Help ▸ Keyboard Shortcuts** (⌘?) lists every shortcut: ⌘, for Settings, ⌘? for this list, ⌘H to hide, ⌘Q to quit, ⌘⌃B for the menu bar item when enabled in Settings ▸ General, and ⌘↩ for Blitz Now while the popover is open.
