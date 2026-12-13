@@ -10,6 +10,7 @@ struct TargetRowView: View {
     /// existing but being empty), so the row can say so instead of showing
     /// nothing.
     var isPresent: Bool = true
+    var isCleaning: Bool = false
     let strategy: CleaningStrategy
     let onToggle: () -> Void
     let onStrategyChange: (CleaningStrategy) -> Void
@@ -165,6 +166,8 @@ struct TargetRowView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
+                            .opacity(isCleaning ? 0.45 : 1.0)
+                            .disabled(isCleaning)
                             .accessibilityIdentifier(AccessibilityID.Targets.verify(target.id))
                         }
 
@@ -180,6 +183,8 @@ struct TargetRowView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.orange)
+                            .opacity(isCleaning ? 0.45 : 1.0)
+                            .disabled(isCleaning)
                             .help("Removes the lock file and recreates the empty directory so the system daemon can use it again. Cleaning never does this on its own.")
                             .accessibilityIdentifier(AccessibilityID.Targets.unlock(target.id))
                         }

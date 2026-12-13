@@ -4,7 +4,7 @@ BananaBlitz ships through two channels that share the same DMG:
 
 1. **Direct download.** A Developer ID signed and notarised DMG attached to
    a GitHub Release. Sparkle inside the running app polls
-   [`https://adamxweb.com/bananablitz/appcast.xml`][appcast] and
+   [`https://adamxbot.github.io/BananaBlitz/appcast.xml`][appcast] and
    offers the update to anyone who installed via that DMG. `SUFeedURL` and
    `SUPublicEDKey` are set in `Info.plist` since v1.1.0 (see
    [Turning Sparkle on](#turning-sparkle-on)).
@@ -12,10 +12,9 @@ BananaBlitz ships through two channels that share the same DMG:
    [`adamxbot/homebrew-tap`][tap]. Each release renders the template in
    [`packaging/homebrew/bananablitz.rb`][cask] and opens a pull request
    against the tap; merging that PR is what makes
-   `brew upgrade --cask bananablitz` see the new version. The in-app
-   updater detects a Caskroom install at runtime and steps out of the way.
+   `brew upgrade --cask bananablitz` see the new version.
 
-[appcast]: https://adamxweb.com/bananablitz/appcast.xml
+[appcast]: https://adamxbot.github.io/BananaBlitz/appcast.xml
 [tap]:     https://github.com/adamxbot/homebrew-tap
 [cask]:    ../packaging/homebrew/bananablitz.rb
 
@@ -59,10 +58,9 @@ the DMG's package record once more, attaches the DMG, the sidecar and the
 dSYM zip to the GitHub Release (with auto-generated notes), pushes
 `appcast.xml` to the `gh-pages` branch, and opens the cask PR in the tap
 when `HOMEBREW_TAP_TOKEN` is configured. Without that token the cask step
-skips and everything else still publishes. The adamxweb.com Worker serves
-the `gh-pages` copy at the feed URL, so the appcast is live on
-[adamxweb.com/bananablitz/appcast.xml][appcast] within a few minutes of the
-push, without GitHub Pages.
+skips and everything else still publishes. GitHub Pages serves the `gh-pages`
+branch at [adamxbot.github.io/BananaBlitz/appcast.xml][appcast], so the
+appcast is live within a few minutes of the push.
 
 To re-run a release for a tag that already exists, use Actions → Release →
 *Run workflow* and set `release_tag`. The pipeline checks out that tag and
@@ -158,13 +156,10 @@ git push origin gh-pages
 git checkout main
 ```
 
-GitHub Pages does not need to be enabled. The feed URL is
-`https://adamxweb.com/bananablitz/appcast.xml`: the adamxweb.com Worker
-fetches `https://raw.githubusercontent.com/adamXbot/BananaBlitz/gh-pages/appcast.xml`
-and serves it from there (the `appcast` field of the BananaBlitz page in the
-adamxweb.com site repository), so the URL baked into shipped apps stays on
-that domain whatever hosts the file later. Until the branch exists the feed
-URL answers 404, which Sparkle treats as a failed check.
+GitHub Pages must be enabled on the `gh-pages` branch. The feed URL is
+`https://adamxbot.github.io/BananaBlitz/appcast.xml`, served directly from
+that branch. Until the branch and Pages site exist, the feed URL answers
+404, which Sparkle treats as a failed check.
 
 ### 4. The Homebrew tap
 
@@ -186,7 +181,7 @@ and the orphan `gh-pages` branch exists. The keys are:
 
 ```xml
 <key>SUFeedURL</key>
-<string>https://adamxweb.com/bananablitz/appcast.xml</string>
+<string>https://adamxbot.github.io/BananaBlitz/appcast.xml</string>
 <key>SUPublicEDKey</key>
 <string>Qxx5Nb6RBuffgou+hwgSyl92JUu95Os5R67uglVS/xE=</string>
 ```

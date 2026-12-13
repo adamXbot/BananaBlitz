@@ -122,4 +122,23 @@ final class DryRunTests: XCTestCase {
             XCTAssertEqual(report.bytesAtRisk, Int64((idx + 1) * 10))
         }
     }
+
+    func test_plan_deleteDatabasesIncludesDbWalAndShmSidecars() throws {
+        let dir = sandbox.appendingPathComponent("db-wal-dryrun")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(repeating: 0x61, count: 100).write(to: dir.appendingPathComponent("knowledgeC.db"))
+        try Data(repeating: 0x62, count: 50).write(to: dir.appendingPathComponent("knowledgeC.db-wal"))
+        try Data(repeating: 0x63, count: 25).write(to: dir.appendingPathComponent("knowledgeC.db-shm"))
+        try Data(repeating: 0x64, count: 500).write(to: dir.appendingPathComponent("readme.txt"))
+
+        let report = plan([CleaningJob(target: makeTarget(path: dir.path), strategy: .deleteDatabases)])[0]
+        XCTAssertEqual(report.itemsAtRisk, 3)
+        XCTAssertEqual(report.bytesAtRisk, 175)
+
+        let presentation = DryRunPresentation(reports: [report])
+        XCTAssertTrue(presentation.isFromCurrentLaunch)
+        XCTAssertEqual(presentation.jobs.count, 1)
+        let stale = DryRunPresentation(reports: [report], launchToken: UUID())
+        XCTAssertFalse(stale.isFromCurrentLaunch)
+    }
 }

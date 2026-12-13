@@ -150,6 +150,7 @@ struct DataPane: View {
                 consequence: "This clears your cleaning history, the reclaimed total, your target selection, strategies and schedule, then restarts setup. It cannot be undone. Directories you have locked stay locked: use Unlock in the Targets tab or the recovery script for those.",
                 confirmTitle: "Reset Everything"
             ) {
+                guard !appState.isCurrentlyCleaning else { return }
                 scheduler.stop()
                 appState.resetAll()
                 // Close Settings so setup is not left behind it. The dialog is
@@ -164,6 +165,7 @@ struct DataPane: View {
                     openWindow(id: "onboarding")
                 }
             }
+            .disabled(appState.isCurrentlyCleaning)
         }
     }
 

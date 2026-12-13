@@ -63,8 +63,35 @@ final class SchedulerService {
         self.appState = state
     }
 
+    /// Compute the next fire date without resetting progress on wake or relaunch:
+    /// uses `lastCleanDate + interval` when still in the future, or preserves a
+    /// valid future `existingNextCleanDate` when no clean has run yet.
+    static func nextFireDate(
+        interval: TimeInterval,
+        lastCleanDate: Date?,
+        existingNextCleanDate: Date?,
+        now: Date = Date()
+    ) -> Date {
+        let maxDate = now.addingTimeInterval(interval)
+        if let last = lastCleanDate {
+            let due = last.addingTimeInterval(interval)
+            if due > now && due <= maxDate {
+                return due
+            }
+            return maxDate
+        }
+        if let existing = existingNextCleanDate, existing > now && existing <= maxDate {
+            return existing
+        }
+        return maxDate
+    }
+
     /// Rebuild the timer based on current app state settings.
-    func updateSchedule() {
+    ///
+    /// Pass `preserveExistingIfNeverCleaned: true` only on system wake so a
+    /// never-cleaned install keeps its remaining countdown across sleep, while
+    /// explicit interval changes (e.g. 1h → 24h) immediately recompute from now.
+    func updateSchedule(preserveExistingIfNeverCleaned: Bool = false) {
         dispatchPrecondition(condition: .onQueue(.main))
         timer?.invalidate()
         timer = nil
@@ -82,10 +109,15 @@ final class SchedulerService {
             return
         }
 
+        let fireDate = Self.nextFireDate(
+            interval: interval.rawValue,
+            lastCleanDate: state.lastCleanDate,
+            existingNextCleanDate: preserveExistingIfNeverCleaned ? nextCleanDate : nil
+        )
         isActive = true
-        nextCleanDate = Date().addingTimeInterval(interval.rawValue)
+        nextCleanDate = fireDate
 
-        let scheduled = Timer(timeInterval: interval.rawValue, repeats: true) { [weak self] _ in
+        let scheduled = Timer(fire: fireDate, interval: interval.rawValue, repeats: true) { [weak self] _ in
             self?.performScheduledClean()
         }
         // Allow macOS to coalesce timer wakeups (10% of interval, capped at 5 min)
@@ -144,7 +176,7 @@ final class SchedulerService {
         ) { [weak self] _ in
             self?.log.debug("System woke — re-checking schedule")
             self?.catchUpIfOverdue()
-            self?.updateSchedule()
+            self?.updateSchedule(preserveExistingIfNeverCleaned: true)
         }
     }
 
@@ -168,6 +200,11 @@ final class SchedulerService {
         let jobs = Self.unattendedJobs(for: state)
         guard !jobs.isEmpty else {
             log.debug("Scheduled fire skipped: no enabled targets")
+            if isActive {
+                // Advance the displayed countdown rather than leaving it stuck
+                // in the past ("Imminent") while the user has all targets off.
+                updateSchedule()
+            }
             return
         }
 
@@ -178,7 +215,7 @@ final class SchedulerService {
             return
         }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             let detailed = self.cleaner.cleanAllDetailed(jobs: jobs)
             let results = detailed.map(\.result)
@@ -192,7 +229,13 @@ final class SchedulerService {
                 } else {
                     self.refreshScanCache(for: state)
                 }
-                self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
+                if self.isActive {
+                    self.updateSchedule()
+                } else if self.appState != nil, !state.isPaused, state.scheduleInterval != .manual {
+                    self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
+                } else {
+                    self.nextCleanDate = nil
+                }
 
                 let failures = results.filter { !$0.success }
                 if !failures.isEmpty {
@@ -209,18 +252,24 @@ final class SchedulerService {
 
     /// Execute a manual "Blitz Now" clean.
     ///
+    /// Pass `jobs` to execute the exact plan shown in the confirmation window
+    /// rather than re-snapshotting `AppState`.
+    ///
     /// `completion` receives an empty array both when nothing was cleaned *and*
     /// when the run was skipped because another clean is already in flight, so
     /// callers that need to distinguish "skipped" should pre-check
     /// `AppState.isCurrentlyCleaning` (as the menu bar does).
-    func performManualClean(completion: @escaping ([CleaningResult]) -> Void) {
+    func performManualClean(
+        jobs explicitJobs: [CleaningJob]? = nil,
+        completion: @escaping ([CleaningResult]) -> Void
+    ) {
         guard let state = appState else {
             completion([])
             return
         }
 
-        // Snapshot on main before dispatching.
-        let jobs = state.snapshotCleaningJobs()
+        // Use the reviewed plan when supplied, otherwise snapshot on main.
+        let jobs = explicitJobs ?? state.snapshotCleaningJobs()
         guard !jobs.isEmpty else {
             completion([])
             return
@@ -247,7 +296,9 @@ final class SchedulerService {
                 }
 
                 if self.isActive {
-                    self.nextCleanDate = Date().addingTimeInterval(state.scheduleInterval.rawValue)
+                    // Re-arm the actual timer (not just `nextCleanDate`) so
+                    // the next unattended clean matches the displayed countdown.
+                    self.updateSchedule()
                 }
 
                 completion(results)
@@ -255,11 +306,11 @@ final class SchedulerService {
         }
     }
 
-    /// "Blitz Now" from the confirmation window: run, then record the outcome
-    /// on `AppState` for the popover. A skipped run (another clean in flight)
-    /// leaves the previous outcome untouched.
-    func performManualCleanRecordingOutcome() {
-        performManualClean { [weak self] results in
+    /// "Blitz Now" from the confirmation window: run the reviewed `jobs`, then
+    /// record the outcome on `AppState` for the popover. A skipped run (another
+    /// clean in flight) leaves the previous outcome untouched.
+    func performManualCleanRecordingOutcome(jobs: [CleaningJob]? = nil) {
+        performManualClean(jobs: jobs) { [weak self] results in
             guard !results.isEmpty, let state = self?.appState else { return }
             state.lastManualCleanOutcome = ManualCleanOutcome(results: results)
         }

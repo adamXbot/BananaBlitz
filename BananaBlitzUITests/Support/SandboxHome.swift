@@ -30,11 +30,19 @@ struct SandboxHome {
 
     /// Write a persisted `state.json` with per-target strategies (raw
     /// `CleaningStrategy` values keyed by target id) before the app launches.
-    /// The app fills the enabled set and the remaining strategies from the
-    /// level on first launch, so only the overrides need seeding.
+    /// Seeds the 18 Strong-level target IDs explicitly because an empty
+    /// `enabledTargetIDs` in a persisted `state.json` means "user disabled all".
     func seedStrategies(_ strategies: [String: String]) throws {
+        let strongTargetIDs = [
+            "ad-privacy", "ams-engagement", "ams-metrics",
+            "cloud-telemetry-cache", "cloud-telemetry-logs",
+            "feedback-logger", "geo-analytics", "proactive-eventtracker",
+            "biome", "intelligence-platform", "knowledgec", "suggestions",
+            "parsec", "duet-expert", "siri-tts", "chrono",
+            "differential-privacy", "sbd",
+        ]
         let state: [String: Any] = [
-            "enabledTargetIDs": [String](),
+            "enabledTargetIDs": strongTargetIDs,
             "targetStrategies": strategies,
             "cleaningHistory": [Any](),
             "totalBytesReclaimed": 0,

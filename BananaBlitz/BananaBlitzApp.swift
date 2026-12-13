@@ -98,7 +98,7 @@ struct BananaBlitzApp: App {
             .standard(for: app),
             SurfaceShortcutGroup("Menu bar item", items: [
                 SurfaceShortcut("⌘⌃B", "Open the menu bar item",
-                                detail: "When the global shortcut is on in Settings ▸ General"),
+                                detail: "When enabled in Settings ▸ General (while BananaBlitz is active)"),
                 SurfaceShortcut("⌘↩", "Blitz Now", detail: "While the menu bar item is open"),
             ]),
         ])
@@ -121,6 +121,7 @@ struct BananaBlitzApp: App {
             ConfirmBlitzWindow(presentation: presentation)
                 .environment(appState)
                 .environment(scheduler)
+                .surfaceNotRestored()
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -165,10 +166,14 @@ struct BananaBlitzApp: App {
         let startedCatchUpClean = appState.isCurrentlyCleaning
         let preScanLastCleanDate = appState.lastCleanDate
 
-        // Seed scanResults + lockStates + Full Disk Access status off-main.
-        // Skip overwriting scanResults if a catch-up clean ran concurrently so
-        // pre-clean bytes never clobber post-clean state updates.
+        // Seed scanResults + lockStates + Full Disk Access status off-main,
+        // and sweep any orphaned `.bananablitz-bak-*` folders from an earlier
+        // interrupted lock. Skip overwriting scanResults if a catch-up clean
+        // ran concurrently so pre-clean bytes never clobber post-clean state.
         DispatchQueue.global(qos: .utility).async {
+            if !startedCatchUpClean {
+                FileSystemGuard.sweepAllOrphanedBackups()
+            }
             let summary = startedCatchUpClean ? nil : TargetScanner.shared.summariseAll()
             let hasFDA = PermissionChecker.shared.hasFullDiskAccess()
             DispatchQueue.main.async {
@@ -185,15 +190,28 @@ struct BananaBlitzApp: App {
     }
 
     static func prepareCompletedLaunch(appState: AppState, scheduler: SchedulerService) {
-        // Configure before healing empty targets so an overdue install where the
-        // user deliberately disabled every target never runs an unattended clean
-        // on re-defaulted targets. Skip configure if onboarding already armed it.
-        if !scheduler.isConfigured {
-            scheduler.configure(with: appState)
+        // If `state.json` existed but failed to read/decode, pause the schedule
+        // and leave targets untouched so corrupted state never triggers an
+        // unattended clean on fallback defaults. Persist the explicit empty
+        // selection (a no-op when `persistenceDisabled` is set) so the next
+        // launch after backing up a corrupt file doesn't re-apply level defaults.
+        if appState.didFailToLoadPersistedState {
+            appState.isPaused = true
+            appState.savePersistedData()
         }
 
-        if appState.enabledTargetIDs.isEmpty {
+        // Only seed level defaults when no persisted `state.json` existed yet.
+        // If `state.json` loaded with an empty target set, the user explicitly
+        // deselected every target — honour that instead of re-enabling them.
+        if !appState.didLoadPersistedState
+            && !appState.didFailToLoadPersistedState
+            && appState.enabledTargetIDs.isEmpty {
             appState.setDefaultTargets(for: appState.selectedLevel)
+        }
+
+        // Skip configure if onboarding already armed the scheduler.
+        if !scheduler.isConfigured {
+            scheduler.configure(with: appState)
         }
     }
 }

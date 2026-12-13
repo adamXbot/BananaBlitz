@@ -5,6 +5,7 @@ struct CleanButton: View {
     let title: String
     let icon: String
     var isLoading: Bool = false
+    var isDisabled: Bool = false
     var style: CleanButtonStyle = .primary
     /// Optional key equivalent; the popover's primary action takes ⌘↩.
     var shortcut: KeyboardShortcut? = nil
@@ -80,7 +81,8 @@ struct CleanButton: View {
                 isHovered = hovering
             }
         }
-        .disabled(isLoading)
+        .opacity(isDisabled ? 0.5 : 1.0)
+        .disabled(isLoading || isDisabled)
     }
 }
 
